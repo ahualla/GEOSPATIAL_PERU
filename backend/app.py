@@ -276,7 +276,7 @@ def certificate_pdf(enrollment_id):
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.enums import TA_CENTER
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
 
     user = current_user()
     enrollment = db.session.get(Enrollment, enrollment_id)
@@ -292,6 +292,11 @@ def certificate_pdf(enrollment_id):
     title_style = ParagraphStyle("CertTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=28, leading=34, alignment=TA_CENTER, textColor=colors.HexColor("#022c44"), spaceAfter=18)
     name_style = ParagraphStyle("CertName", parent=styles["Heading1"], fontName="Helvetica-Bold", fontSize=24, leading=30, alignment=TA_CENTER, textColor=colors.HexColor("#0e7f83"), spaceBefore=12, spaceAfter=12)
     body_style = ParagraphStyle("CertBody", parent=styles["BodyText"], fontSize=13, leading=20, alignment=TA_CENTER)
+    import qrcode
+    verification_url = request.host_url.rstrip("/") + "/api/certificates/verify/" + cert.verification_code
+    qr_buffer = BytesIO()
+    qrcode.make(verification_url).save(qr_buffer, format="PNG")
+    qr_buffer.seek(0)
     story = [
         Paragraph("GEOSPATIAL_PERU", title_style),
         Paragraph("CERTIFICADO DE APROBACIÓN", styles["Heading2"]),
@@ -305,8 +310,10 @@ def certificate_pdf(enrollment_id):
         Spacer(1, 25),
         Paragraph("Emitido el " + cert.issued_at.strftime("%d/%m/%Y") + " · Código de verificación: " + cert.verification_code, body_style),
         Spacer(1, 8),
-        Paragraph("Verificación pública: " + request.host_url.rstrip("/") + "/api/certificates/verify/" + cert.verification_code, ParagraphStyle("Verify", parent=body_style, fontSize=9)),
-        Spacer(1, 20),
+        Paragraph("Escanea el código QR para verificar la autenticidad del certificado.", ParagraphStyle("Verify", parent=body_style, fontSize=9)),
+        Spacer(1, 8),
+        Image(qr_buffer, width=82, height=82),
+        Spacer(1, 12),
         Table([["GEOSPATIAL_PERU · Formación en SIG y Teledetección"]], colWidths=[650], style=TableStyle([
             ("ALIGN", (0,0), (-1,-1), "CENTER"), ("TEXTCOLOR", (0,0), (-1,-1), colors.HexColor("#5b6b7a")),
             ("LINEABOVE", (0,0), (-1,-1), 1, colors.HexColor("#c9a24b")), ("TOPPADDING", (0,0), (-1,-1), 12)
