@@ -33,6 +33,11 @@ CORS(app, resources={r"/api/*": {"origins": os.getenv("CORS_ORIGINS", "*").split
 def utcnow():
     return datetime.now(timezone.utc)
 
+def as_utc(value):
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(140), nullable=False)
@@ -192,7 +197,7 @@ def my_enrollments():
             "status": e.status, "approved_at": e.approved_at.isoformat() if e.approved_at else None,
             "latest_score": float(latest.score) if latest else None, "passed": latest.passed if latest else False,
             "retake_authorized": e.status == "retake_authorized",
-            "certificate_available": bool(cert and cert.eligible_at <= utcnow()),
+            "certificate_available": bool(cert and as_utc(cert.eligible_at) <= utcnow()),
             "certificate_eligible_at": cert.eligible_at.isoformat() if cert else None
         })
     return jsonify(enrollments=output)
@@ -256,7 +261,7 @@ def certificate(enrollment_id):
     cert = Certificate.query.filter_by(enrollment_id=enrollment_id).first()
     if not enrollment or enrollment.user_id != user.id or not cert:
         return jsonify(error="Certificado no encontrado."), 404
-    if cert.eligible_at > utcnow():
+    if as_utc(cert.eligible_at) > utcnow():
         return jsonify(error="El certificado estará disponible después de cumplir los 5 días calendario.", available_at=cert.eligible_at.isoformat()), 403
     if not cert.issued_at:
         cert.issued_at = utcnow()
