@@ -1,6 +1,6 @@
 (() => {
 'use strict';
-const $=s=>document.querySelector(s);let token=localStorage.getItem('gp_admin_token')||'',base=localStorage.getItem('gp_api')||'https://geospatial-peru-aula.onrender.com';
+const $=s=>document.querySelector(s);let token=localStorage.getItem('gp_admin_token')||'',base=localStorage.getItem('gp_api')||'https://geospatial-peru-aula-nnp1.onrender.com';
 $('#api').value=base;
 const headers=()=>({'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})});
 function msg(t,err=false){const x=$('#msg');x.textContent=t;x.classList.remove('hidden');x.style.background=err?'#fff0ed':'#e9f5f5';}
