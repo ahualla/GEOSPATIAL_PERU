@@ -2,7 +2,8 @@
 'use strict';
 const $=s=>document.querySelector(s);
 let token=localStorage.getItem('gp_token')||'';
-const apiInput=$('#api');apiInput.value=localStorage.getItem('gp_api')||'';
+const DEFAULT_API='https://geospatial-peru-aula.onrender.com';
+const apiInput=$('#api');apiInput.value=localStorage.getItem('gp_api')||DEFAULT_API;
 const api=()=>apiInput.value.trim().replace(/\/$/,'');
 const headers=()=>({'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})});
 function message(text,error=false){const el=$('#message');el.textContent=text;el.classList.remove('hidden','error');if(error)el.classList.add('error');}
