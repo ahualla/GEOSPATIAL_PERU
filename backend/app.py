@@ -311,7 +311,7 @@ def certificate_pdf(enrollment_id):
     ]
     doc.build(story)
     buffer.seek(0)
-    return send_file(buffer, mimetype="application/pdf", as_attachment=True, download_name="Certificado_GEosPATIAL_PERU.pdf")
+    return send_file(buffer, mimetype="application/pdf", as_attachment=True, download_name="Certificado_GEOSPATIAL_PERU.pdf")
 
 @app.get("/api/certificates/verify/<code>")
 def verify_certificate(code):
