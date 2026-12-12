@@ -449,6 +449,77 @@ def admin_create_lesson():
     db.session.commit()
     return jsonify(lesson_id=lesson.id, uploaded=uploaded), 201
 
+@app.get("/api/admin/lessons")
+@admin_required
+def admin_list_lessons():
+    course_id = request.args.get("course_id", "").strip()
+    query = Lesson.query
+    if course_id:
+        query = query.filter_by(course_id=course_id)
+    rows = query.order_by(Lesson.course_id, Lesson.position, Lesson.id).all()
+    return jsonify(lessons=[{"id": x.id, "course_id": x.course_id, "title": x.title, "description": x.description, "content_url": x.content_url or "", "position": x.position, "published": x.published} for x in rows])
+
+@app.delete("/api/admin/lessons/<int:lesson_id>/material")
+@admin_required
+def admin_delete_lesson_material(lesson_id):
+    lesson = db.session.get(Lesson, lesson_id)
+    if not lesson:
+        return jsonify(error="Lección no encontrada."), 404
+    old_url = lesson.content_url or ""
+    if old_url.startswith("s3://"):
+        bucket, key = old_url[5:].split("/", 1)
+        try:
+            client = boto3.client("s3", endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"), region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"), aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
+            client.delete_object(Bucket=bucket, Key=key)
+        except (BotoCoreError, ClientError):
+            app.logger.exception("Error al eliminar material PDF de Object Storage")
+            return jsonify(error="No se pudo eliminar el archivo del almacenamiento. No se modificó la lección."), 502
+    lesson.content_url = ""
+    db.session.commit()
+    return jsonify(message="Material eliminado. La lección se conservó.")
+
+@app.put("/api/admin/lessons/<int:lesson_id>/material")
+@admin_required
+def admin_replace_lesson_material(lesson_id):
+    lesson = db.session.get(Lesson, lesson_id)
+    if not lesson:
+        return jsonify(error="Lección no encontrada."), 404
+    material = request.files.get("material")
+    if not material or not material.filename:
+        return jsonify(error="Selecciona el nuevo archivo PDF."), 400
+    if not material.filename.lower().endswith(".pdf") or material.mimetype not in ("application/pdf", "application/octet-stream"):
+        return jsonify(error="Solo se permiten archivos PDF."), 400
+    material.stream.seek(0, os.SEEK_END)
+    size = material.stream.tell()
+    material.stream.seek(0)
+    if size > 25 * 1024 * 1024:
+        return jsonify(error="El PDF supera el límite de 25 MB."), 413
+    if material.stream.read(5) != b"%PDF-":
+        return jsonify(error="El archivo no parece ser un PDF válido."), 400
+    material.stream.seek(0)
+    endpoint = os.getenv("AWS_ENDPOINT_URL_S3", "").strip()
+    bucket = os.getenv("S3_BUCKET", "geospatial-peru-materiales").strip()
+    access, secret = os.getenv("AWS_ACCESS_KEY_ID", ""), os.getenv("AWS_SECRET_ACCESS_KEY", "")
+    if not endpoint or not access or not secret:
+        return jsonify(error="Falta configurar el almacenamiento S3 en Render."), 503
+    client = boto3.client("s3", endpoint_url=endpoint, region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=access, aws_secret_access_key=secret)
+    key = "cursos/" + lesson.course_id + "/" + uuid.uuid4().hex + ".pdf"
+    try:
+        client.put_object(Bucket=bucket, Key=key, Body=material.stream, ContentType="application/pdf", ContentDisposition="inline")
+    except (BotoCoreError, ClientError):
+        app.logger.exception("Error al reemplazar material PDF en Object Storage")
+        return jsonify(error="No se pudo guardar el nuevo PDF. El material anterior se conserva."), 502
+    old_url = lesson.content_url or ""
+    lesson.content_url = "s3://" + bucket + "/" + key
+    db.session.commit()
+    if old_url.startswith("s3://"):
+        old_bucket, old_key = old_url[5:].split("/", 1)
+        try:
+            client.delete_object(Bucket=old_bucket, Key=old_key)
+        except (BotoCoreError, ClientError):
+            app.logger.exception("El nuevo PDF quedó guardado, pero no se pudo limpiar el archivo anterior")
+    return jsonify(message="Material PDF reemplazado correctamente.")
+
 @app.post("/api/admin/questions")
 @admin_required
 def admin_create_question():
