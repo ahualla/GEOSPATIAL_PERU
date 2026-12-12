@@ -9,7 +9,7 @@ from flask_cors import CORS
 from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity, jwt_required
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
-from sqlalchemy import func
+from sqlalchemy import func, inspect, text
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -73,6 +73,8 @@ class Lesson(db.Model):
     title = db.Column(db.String(180), nullable=False)
     description = db.Column(db.Text, default="")
     content_url = db.Column(db.Text, default="")
+    youtube_url = db.Column(db.Text, default="")
+    drive_url = db.Column(db.Text, default="")
     position = db.Column(db.Integer, default=1)
     published = db.Column(db.Boolean, default=False)
 
@@ -212,7 +214,7 @@ def lessons(enrollment_id):
             bucket, key = url[5:].split("/", 1)
             client = boto3.client("s3", endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"), region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"), aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
             url = client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=600)
-        output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "position": lesson.position})
+        output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "youtube_url": lesson.youtube_url or "", "drive_url": lesson.drive_url or "", "position": lesson.position})
     return jsonify(lessons=output)
 
 @app.get("/api/enrollments/<int:enrollment_id>/exam")
@@ -444,7 +446,7 @@ def admin_create_lesson():
             return jsonify(error="No se pudo guardar el PDF. Verifica bucket y credenciales S3 en Render."), 502
         content_url = "s3://" + bucket + "/" + key
         uploaded = True
-    lesson = Lesson(course_id=course_id, title=title, description=data.get("description", ""), content_url=content_url, position=int(data.get("position", 1)), published=data.get("published") in (True, "true", "on", "1"))
+    lesson = Lesson(course_id=course_id, title=title, description=data.get("description", ""), content_url=content_url, youtube_url=(data.get("youtube_url") or "").strip(), drive_url=(data.get("drive_url") or "").strip(), position=max(1, int(data.get("position", 1))), published=data.get("published") in (True, "true", "on", "1"))
     db.session.add(lesson)
     db.session.commit()
     return jsonify(lesson_id=lesson.id, uploaded=uploaded), 201
@@ -457,7 +459,48 @@ def admin_list_lessons():
     if course_id:
         query = query.filter_by(course_id=course_id)
     rows = query.order_by(Lesson.course_id, Lesson.position, Lesson.id).all()
-    return jsonify(lessons=[{"id": x.id, "course_id": x.course_id, "title": x.title, "description": x.description, "content_url": x.content_url or "", "position": x.position, "published": x.published} for x in rows])
+    return jsonify(lessons=[{"id": x.id, "course_id": x.course_id, "title": x.title, "description": x.description, "content_url": x.content_url or "", "youtube_url": x.youtube_url or "", "drive_url": x.drive_url or "", "position": x.position, "published": x.published} for x in rows])
+
+@app.put("/api/admin/lessons/<int:lesson_id>")
+@admin_required
+def admin_update_lesson(lesson_id):
+    lesson = db.session.get(Lesson, lesson_id)
+    if not lesson:
+        return jsonify(error="Sesión no encontrada."), 404
+    data = request.get_json(silent=True) or {}
+    title = (data.get("title") or "").strip()
+    if not title:
+        return jsonify(error="El título de la sesión es obligatorio."), 400
+    lesson.title = title[:180]
+    lesson.description = data.get("description", "")
+    lesson.youtube_url = (data.get("youtube_url") or "").strip()
+    lesson.drive_url = (data.get("drive_url") or "").strip()
+    try:
+        lesson.position = max(1, int(data.get("position", lesson.position or 1)))
+    except (TypeError, ValueError):
+        return jsonify(error="El orden debe ser un número entero."), 400
+    lesson.published = bool(data.get("published", False))
+    db.session.commit()
+    return jsonify(message="Sesión actualizada correctamente.")
+
+@app.delete("/api/admin/lessons/<int:lesson_id>")
+@admin_required
+def admin_delete_lesson(lesson_id):
+    lesson = db.session.get(Lesson, lesson_id)
+    if not lesson:
+        return jsonify(error="Sesión no encontrada."), 404
+    old_url = lesson.content_url or ""
+    if old_url.startswith("s3://"):
+        bucket, key = old_url[5:].split("/", 1)
+        try:
+            client = boto3.client("s3", endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"), region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"), aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
+            client.delete_object(Bucket=bucket, Key=key)
+        except (BotoCoreError, ClientError):
+            app.logger.exception("No se pudo eliminar el PDF asociado a la sesión")
+            return jsonify(error="No se pudo eliminar el PDF. La sesión se conservó."), 502
+    db.session.delete(lesson)
+    db.session.commit()
+    return jsonify(message="Sesión y su PDF eliminados.")
 
 @app.delete("/api/admin/lessons/<int:lesson_id>/material")
 @admin_required
@@ -556,6 +599,12 @@ def seed_courses():
 
 with app.app_context():
     db.create_all()
+    lesson_columns = {column["name"] for column in inspect(db.engine).get_columns("lesson")}
+    with db.engine.begin() as connection:
+        if "youtube_url" not in lesson_columns:
+            connection.execute(text("ALTER TABLE lesson ADD COLUMN youtube_url TEXT"))
+        if "drive_url" not in lesson_columns:
+            connection.execute(text("ALTER TABLE lesson ADD COLUMN drive_url TEXT"))
     seed_courses()
     admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
     admin_password = os.getenv("ADMIN_PASSWORD", "")
