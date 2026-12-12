@@ -28,7 +28,14 @@ payment_notes='El alumno declara haber realizado el pago; pendiente de validaciÃ
 }
 const d=await call('/api/enrollments',{method:'POST',body:JSON.stringify({course_id:enroll.dataset.enroll,payment_reference,payment_notes})});
 message(d.message);await loadMine();
-}if(cert){const d=await call('/api/certificates/'+cert.dataset.cert);window.open(api()+d.certificate_pdf_url,'_blank','noopener');}}catch(x){message(x.message,true);}});
+}if(cert){
+const d=await call('/api/certificates/'+cert.dataset.cert);
+const response=await fetch(api()+d.certificate_pdf_url,{headers:{Authorization:'Bearer '+token}});
+if(!response.ok){const problem=await response.json().catch(()=>({}));throw Error(problem.error||'No se pudo descargar el certificado.');}
+const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
+link.href=url;link.download='Certificado_GEOSPATIAL_PERU.pdf';document.body.appendChild(link);link.click();link.remove();
+setTimeout(()=>URL.revokeObjectURL(url),1500);
+}}catch(x){message(x.message,true);}});
 if(api()){$('#apiState').textContent=' URL configurada.';loadCourses();}
 if(token){call('/api/auth/me').then(d=>session(d.user)).catch(()=>{token='';localStorage.removeItem('gp_token');session(null);});loadMine();}
 })();
