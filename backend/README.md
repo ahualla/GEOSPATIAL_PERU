@@ -3,10 +3,13 @@
 Backend Flask inicial para matrículas, control de acceso, evaluaciones y certificados.
 
 ## Despliegue en Render
-1. En Render, crea un Blueprint desde este repositorio y selecciona el archivo `render.yaml` de la raíz.
-2. Render creará el servicio web y la base PostgreSQL definidos en el Blueprint.
-3. Completa `ADMIN_EMAIL` y `ADMIN_PASSWORD` en las variables del servicio. Usa una contraseña larga y única.
-4. Espera el deploy y comprueba `https://TU-SERVICIO.onrender.com/api/health`.
+1. Crea una base de datos PostgreSQL gratuita en [Neon](https://neon.tech/). Copia la cadena de conexión **pooled** (incluye `sslmode=require`). Neon Free ofrece 1 GB por proyecto y 100 CU-horas/mes; el cómputo se suspende tras 5 minutos sin actividad, pero los datos no se eliminan por inactividad. Revisa los límites antes de matricular alumnos.
+2. En Render, crea un Blueprint desde este repositorio y selecciona el archivo `render.yaml` de la raíz.
+3. Cuando Render lo solicite, configura `DATABASE_URL` con la cadena pooled de Neon, `ADMIN_EMAIL` con tu correo y `ADMIN_PASSWORD` con una contraseña larga y única.
+4. Render generará `JWT_SECRET_KEY` automáticamente.
+5. Espera el deploy y comprueba `https://TU-SERVICIO.onrender.com/api/health`.
+
+**Importante:** no utilices la base PostgreSQL Free de Render para datos académicos a largo plazo: las bases gratuitas de Render expiran a los 30 días. Neon Free evita ese vencimiento, aunque tiene cuotas y no sustituye copias de seguridad periódicas.
 
 ## Variables
 - `DATABASE_URL`: conexión PostgreSQL (Render la inyecta).
