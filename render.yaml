@@ -1,0 +1,25 @@
+# Render Blueprint — GEOSPATIAL_PERU Aula Virtual
+# La base PostgreSQL se aloja en Neon Free para evitar el vencimiento
+# de 30 días de las bases PostgreSQL gratuitas de Render.
+services:
+  - type: web
+    name: geospatial-peru-aula
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://ahualla.github.io

@@ -1,0 +1,431 @@
+import os
+import io
+import uuid
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+
+from flask import Flask, jsonify, request, send_file
+from flask_cors import CORS
+from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity, jwt_required
+from flask_sqlalchemy import SQLAlchemy
+from werkzeug.security import generate_password_hash, check_password_hash
+from sqlalchemy import func
+
+app = Flask(__name__)
+database_url = os.getenv("DATABASE_URL", "sqlite:///geospatial_peru.db")
+if database_url.startswith("postgres://"):
+    database_url = database_url.replace("postgres://", "postgresql://", 1)
+app.config.update(
+    SQLALCHEMY_DATABASE_URI=database_url,
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    JWT_SECRET_KEY=os.getenv("JWT_SECRET_KEY", ""),
+    JWT_ACCESS_TOKEN_EXPIRES=timedelta(hours=12),
+)
+if not app.config["JWT_SECRET_KEY"]:
+    raise RuntimeError("Configura JWT_SECRET_KEY como variable de entorno segura.")
+db = SQLAlchemy(app)
+jwt = JWTManager(app)
+CORS(app, resources={r"/api/*": {"origins": os.getenv("CORS_ORIGINS", "*").split(",")}})
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(140), nullable=False)
+    email = db.Column(db.String(180), unique=True, nullable=False, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), default="student", nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+class Course(db.Model):
+    id = db.Column(db.String(80), primary_key=True)
+    title = db.Column(db.String(180), nullable=False)
+    description = db.Column(db.Text, default="")
+    price_pen = db.Column(db.Numeric(10, 2), default=0)
+    duration = db.Column(db.String(80), default="")
+    active = db.Column(db.Boolean, default=True)
+
+class Enrollment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    course_id = db.Column(db.String(80), db.ForeignKey("course.id"), nullable=False)
+    status = db.Column(db.String(24), default="pending_payment", nullable=False)
+    payment_reference = db.Column(db.String(180))
+    payment_notes = db.Column(db.Text)
+    enrolled_at = db.Column(db.DateTime(timezone=True), default=utcnow)
+    approved_at = db.Column(db.DateTime(timezone=True))
+    __table_args__ = (db.UniqueConstraint("user_id", "course_id", name="uq_user_course"),)
+
+class Lesson(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.String(80), db.ForeignKey("course.id"), nullable=False)
+    title = db.Column(db.String(180), nullable=False)
+    description = db.Column(db.Text, default="")
+    content_url = db.Column(db.Text, default="")
+    position = db.Column(db.Integer, default=1)
+    published = db.Column(db.Boolean, default=False)
+
+class ExamQuestion(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    course_id = db.Column(db.String(80), db.ForeignKey("course.id"), nullable=False)
+    prompt = db.Column(db.Text, nullable=False)
+    options_json = db.Column(db.JSON, nullable=False)
+    correct_option = db.Column(db.Integer, nullable=False)
+    explanation = db.Column(db.Text, default="")
+
+class ExamAttempt(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    enrollment_id = db.Column(db.Integer, db.ForeignKey("enrollment.id"), nullable=False)
+    score = db.Column(db.Numeric(5, 2), nullable=False)
+    passed = db.Column(db.Boolean, nullable=False)
+    answers_json = db.Column(db.JSON, nullable=False)
+    attempted_at = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+
+class Certificate(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    enrollment_id = db.Column(db.Integer, db.ForeignKey("enrollment.id"), unique=True, nullable=False)
+    verification_code = db.Column(db.String(40), unique=True, nullable=False, default=lambda: uuid.uuid4().hex[:16].upper())
+    eligible_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    issued_at = db.Column(db.DateTime(timezone=True))
+
+def user_payload(user):
+    return {"id": user.id, "name": user.name, "email": user.email, "role": user.role}
+
+def current_user():
+    return db.session.get(User, int(get_jwt_identity()))
+
+def admin_required(fn):
+    @wraps(fn)
+    @jwt_required()
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if not user or user.role != "admin":
+            return jsonify(error="Acceso exclusivo de administración."), 403
+        return fn(*args, **kwargs)
+    return wrapper
+
+def enrollment_for(user_id, course_id):
+    return Enrollment.query.filter_by(user_id=user_id, course_id=course_id).first()
+
+@app.get("/")
+def health():
+    return jsonify(service="GEOSPATIAL_PERU Aula Virtual API", status="ok")
+
+@app.get("/api/health")
+def api_health():
+    return jsonify(status="ok", service="geospatial-peru-aula")
+
+@app.post("/api/auth/register")
+def register():
+    data = request.get_json(silent=True) or {}
+    name, email, password = (data.get("name") or "").strip(), (data.get("email") or "").strip().lower(), data.get("password") or ""
+    if not name or len(name) > 140 or "@" not in email or len(password) < 10:
+        return jsonify(error="Completa tu nombre y correo; la contraseña debe tener al menos 10 caracteres."), 400
+    if User.query.filter(func.lower(User.email) == email).first():
+        return jsonify(error="Ya existe una cuenta con ese correo."), 409
+    user = User(name=name, email=email, password_hash=generate_password_hash(password))
+    db.session.add(user)
+    db.session.commit()
+    return jsonify(message="Cuenta creada.", user=user_payload(user)), 201
+
+@app.post("/api/auth/login")
+def login():
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    user = User.query.filter(func.lower(User.email) == email).first()
+    if not user or not check_password_hash(user.password_hash, data.get("password") or ""):
+        return jsonify(error="Correo o contraseña incorrectos."), 401
+    return jsonify(access_token=create_access_token(identity=str(user.id)), user=user_payload(user))
+
+@app.get("/api/auth/me")
+@jwt_required()
+def me():
+    user = current_user()
+    return jsonify(user=user_payload(user)) if user else (jsonify(error="Cuenta no encontrada."), 404)
+
+@app.get("/api/courses")
+def courses():
+    rows = Course.query.filter_by(active=True).order_by(Course.title).all()
+    return jsonify(courses=[{"id": c.id, "title": c.title, "description": c.description, "price_pen": float(c.price_pen or 0), "duration": c.duration} for c in rows])
+
+@app.post("/api/enrollments")
+@jwt_required()
+def create_enrollment():
+    user = current_user()
+    data = request.get_json(silent=True) or {}
+    course_id = data.get("course_id")
+    course = db.session.get(Course, course_id)
+    if not course or not course.active:
+        return jsonify(error="Curso no disponible."), 404
+    existing = enrollment_for(user.id, course_id)
+    if existing:
+        return jsonify(error="Ya tienes una matrícula para este curso.", enrollment_id=existing.id, status=existing.status), 409
+    is_free = float(course.price_pen or 0) <= 0
+    enrollment = Enrollment(
+        user_id=user.id, course_id=course_id,
+        status="approved" if is_free else "pending_payment",
+        approved_at=utcnow() if is_free else None,
+        payment_reference=(data.get("payment_reference") or "")[:180],
+        payment_notes=(data.get("payment_notes") or "")[:2000]
+    )
+    db.session.add(enrollment)
+    db.session.commit()
+    message = "Matrícula gratuita confirmada. Ya puedes ingresar al aula." if is_free else "Solicitud registrada. Tu acceso se habilitará cuando se valide el pago."
+    return jsonify(message=message, enrollment_id=enrollment.id, status=enrollment.status), 201
+
+@app.get("/api/my/enrollments")
+@jwt_required()
+def my_enrollments():
+    user = current_user()
+    rows = Enrollment.query.filter_by(user_id=user.id).order_by(Enrollment.enrolled_at.desc()).all()
+    output = []
+    for e in rows:
+        c = db.session.get(Course, e.course_id)
+        latest = ExamAttempt.query.filter_by(enrollment_id=e.id).order_by(ExamAttempt.attempted_at.desc()).first()
+        cert = Certificate.query.filter_by(enrollment_id=e.id).first()
+        output.append({
+            "id": e.id, "course_id": e.course_id, "course_title": c.title if c else e.course_id,
+            "status": e.status, "approved_at": e.approved_at.isoformat() if e.approved_at else None,
+            "latest_score": float(latest.score) if latest else None, "passed": latest.passed if latest else False,
+            "retake_authorized": e.status == "retake_authorized",
+            "certificate_available": bool(cert and cert.eligible_at <= utcnow()),
+            "certificate_eligible_at": cert.eligible_at.isoformat() if cert else None
+        })
+    return jsonify(enrollments=output)
+
+@app.get("/api/enrollments/<int:enrollment_id>/lessons")
+@jwt_required()
+def lessons(enrollment_id):
+    user = current_user()
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    if not enrollment or enrollment.user_id != user.id:
+        return jsonify(error="Matrícula no encontrada."), 404
+    if enrollment.status not in ("approved", "retake_authorized", "completed"):
+        return jsonify(error="El acceso al aula está pendiente de validación."), 403
+    rows = Lesson.query.filter_by(course_id=enrollment.course_id, published=True).order_by(Lesson.position).all()
+    return jsonify(lessons=[{"id": x.id, "title": x.title, "description": x.description, "content_url": x.content_url, "position": x.position} for x in rows])
+
+@app.get("/api/enrollments/<int:enrollment_id>/exam")
+@jwt_required()
+def exam(enrollment_id):
+    user = current_user()
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    if not enrollment or enrollment.user_id != user.id:
+        return jsonify(error="Matrícula no encontrada."), 404
+    if enrollment.status not in ("approved", "retake_authorized"):
+        return jsonify(error="No tienes autorización para rendir esta evaluación."), 403
+    questions = ExamQuestion.query.filter_by(course_id=enrollment.course_id).all()
+    return jsonify(questions=[{"id": q.id, "prompt": q.prompt, "options": q.options_json} for q in questions])
+
+@app.post("/api/enrollments/<int:enrollment_id>/exam/submit")
+@jwt_required()
+def submit_exam(enrollment_id):
+    user = current_user()
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    if not enrollment or enrollment.user_id != user.id:
+        return jsonify(error="Matrícula no encontrada."), 404
+    if enrollment.status not in ("approved", "retake_authorized"):
+        return jsonify(error="No tienes autorización para rendir esta evaluación."), 403
+    questions = ExamQuestion.query.filter_by(course_id=enrollment.course_id).all()
+    if not questions:
+        return jsonify(error="Este curso todavía no tiene preguntas publicadas."), 409
+    data = request.get_json(silent=True) or {}
+    answers = data.get("answers") or {}
+    correct = sum(1 for q in questions if str(answers.get(str(q.id))) == str(q.correct_option))
+    score = round((correct / len(questions)) * 20, 2)
+    passed = score >= 13
+    attempt = ExamAttempt(enrollment_id=enrollment.id, score=score, passed=passed, answers_json=answers)
+    db.session.add(attempt)
+    if passed:
+        enrollment.status = "completed"
+        db.session.add(Certificate(enrollment_id=enrollment.id, eligible_at=utcnow() + timedelta(days=5)))
+    else:
+        enrollment.status = "failed"
+    db.session.commit()
+    return jsonify(score=score, passed=passed, minimum_score=13, message=("¡Aprobaste! Tu certificado estará disponible después de 5 días calendario." if passed else "No alcanzaste 13/20. Solicita autorización para volver a rendir."))
+
+@app.get("/api/certificates/<int:enrollment_id>")
+@jwt_required()
+def certificate(enrollment_id):
+    user = current_user()
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    cert = Certificate.query.filter_by(enrollment_id=enrollment_id).first()
+    if not enrollment or enrollment.user_id != user.id or not cert:
+        return jsonify(error="Certificado no encontrado."), 404
+    if cert.eligible_at > utcnow():
+        return jsonify(error="El certificado estará disponible después de cumplir los 5 días calendario.", available_at=cert.eligible_at.isoformat()), 403
+    if not cert.issued_at:
+        cert.issued_at = utcnow()
+        db.session.commit()
+    return jsonify(
+        certificate_pdf_url=f"/api/certificates/{enrollment_id}/pdf",
+        verification_url=f"/api/certificates/verify/{cert.verification_code}",
+        verification_code=cert.verification_code,
+        issued_at=cert.issued_at.isoformat()
+    )
+
+@app.get("/api/certificates/<int:enrollment_id>/pdf")
+@jwt_required()
+def certificate_pdf(enrollment_id):
+    from io import BytesIO
+    from reportlab.lib.pagesizes import landscape, A4
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+
+    user = current_user()
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    cert = Certificate.query.filter_by(enrollment_id=enrollment_id).first()
+    if not enrollment or enrollment.user_id != user.id or not cert or not cert.issued_at:
+        return jsonify(error="Certificado no disponible."), 404
+    if cert.eligible_at > utcnow():
+        return jsonify(error="Aún no se cumplen los cinco días calendario."), 403
+    course = db.session.get(Course, enrollment.course_id)
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=55, leftMargin=55, topMargin=45, bottomMargin=45)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("CertTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=28, leading=34, alignment=TA_CENTER, textColor=colors.HexColor("#022c44"), spaceAfter=18)
+    name_style = ParagraphStyle("CertName", parent=styles["Heading1"], fontName="Helvetica-Bold", fontSize=24, leading=30, alignment=TA_CENTER, textColor=colors.HexColor("#0e7f83"), spaceBefore=12, spaceAfter=12)
+    body_style = ParagraphStyle("CertBody", parent=styles["BodyText"], fontSize=13, leading=20, alignment=TA_CENTER)
+    story = [
+        Paragraph("GEOSPATIAL_PERU", title_style),
+        Paragraph("CERTIFICADO DE APROBACIÓN", styles["Heading2"]),
+        Spacer(1, 20),
+        Paragraph("Se otorga el presente certificado a", body_style),
+        Spacer(1, 8),
+        Paragraph(user.name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), name_style),
+        Paragraph("Por haber aprobado satisfactoriamente el curso", body_style),
+        Spacer(1, 8),
+        Paragraph("<b>" + (course.title if course else enrollment.course_id).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</b>", body_style),
+        Spacer(1, 25),
+        Paragraph("Emitido el " + cert.issued_at.strftime("%d/%m/%Y") + " · Código de verificación: " + cert.verification_code, body_style),
+        Spacer(1, 8),
+        Paragraph("Verificación pública: " + request.host_url.rstrip("/") + "/api/certificates/verify/" + cert.verification_code, ParagraphStyle("Verify", parent=body_style, fontSize=9)),
+        Spacer(1, 20),
+        Table([["GEOSPATIAL_PERU · Formación en SIG y Teledetección"]], colWidths=[650], style=TableStyle([
+            ("ALIGN", (0,0), (-1,-1), "CENTER"), ("TEXTCOLOR", (0,0), (-1,-1), colors.HexColor("#5b6b7a")),
+            ("LINEABOVE", (0,0), (-1,-1), 1, colors.HexColor("#c9a24b")), ("TOPPADDING", (0,0), (-1,-1), 12)
+        ]))
+    ]
+    doc.build(story)
+    buffer.seek(0)
+    return send_file(buffer, mimetype="application/pdf", as_attachment=True, download_name="Certificado_GEOSPATIAL_PERU.pdf")
+
+@app.get("/api/certificates/verify/<code>")
+def verify_certificate(code):
+    cert = Certificate.query.filter_by(verification_code=code.upper()).first()
+    if not cert or not cert.issued_at:
+        return jsonify(valid=False), 404
+    enrollment = db.session.get(Enrollment, cert.enrollment_id)
+    user = db.session.get(User, enrollment.user_id) if enrollment else None
+    course = db.session.get(Course, enrollment.course_id) if enrollment else None
+    return jsonify(valid=True, holder=user.name if user else None, course=course.title if course else None, issued_at=cert.issued_at.isoformat(), issuer="GEOSPATIAL_PERU", verification_code=cert.verification_code)
+
+@app.get("/api/admin/stats")
+@admin_required
+def admin_stats():
+    return jsonify(
+        students=User.query.filter_by(role="student").count(),
+        courses=Course.query.filter_by(active=True).count(),
+        pending=Enrollment.query.filter_by(status="pending_payment").count(),
+        active=Enrollment.query.filter_by(status="approved").count(),
+        failed=Enrollment.query.filter_by(status="failed").count(),
+        passed=Enrollment.query.filter_by(status="completed").count()
+    )
+
+@app.get("/api/admin/enrollments")
+@admin_required
+def admin_enrollments():
+    rows = Enrollment.query.order_by(Enrollment.enrolled_at.desc()).all()
+    return jsonify(enrollments=[{"id": e.id, "student": db.session.get(User, e.user_id).email, "student_name": db.session.get(User, e.user_id).name, "course_id": e.course_id, "course_title": db.session.get(Course, e.course_id).title if db.session.get(Course, e.course_id) else e.course_id, "status": e.status, "payment_reference": e.payment_reference, "payment_notes": e.payment_notes, "enrolled_at": e.enrolled_at.isoformat() if e.enrolled_at else None} for e in rows])
+
+@app.post("/api/admin/enrollments/<int:enrollment_id>/approve")
+@admin_required
+def approve_enrollment(enrollment_id):
+    e = db.session.get(Enrollment, enrollment_id)
+    if not e:
+        return jsonify(error="Matrícula no encontrada."), 404
+    e.status, e.approved_at = "approved", utcnow()
+    db.session.commit()
+    return jsonify(message="Pago validado y acceso habilitado.")
+
+@app.post("/api/admin/enrollments/<int:enrollment_id>/authorize-retake")
+@admin_required
+def authorize_retake(enrollment_id):
+    e = db.session.get(Enrollment, enrollment_id)
+    if not e or e.status != "failed":
+        return jsonify(error="Solo se puede autorizar una matrícula desaprobada."), 409
+    e.status = "retake_authorized"
+    db.session.commit()
+    return jsonify(message="Nuevo intento autorizado.")
+
+@app.post("/api/admin/courses")
+@admin_required
+def admin_create_course():
+    data = request.get_json(silent=True) or {}
+    required = ("id", "title")
+    if any(not data.get(k) for k in required) or db.session.get(Course, data.get("id")):
+        return jsonify(error="ID y título son obligatorios; el ID debe ser único."), 400
+    c = Course(id=data["id"], title=data["title"], description=data.get("description", ""), price_pen=data.get("price_pen", 0), duration=data.get("duration", ""))
+    db.session.add(c)
+    db.session.commit()
+    return jsonify(message="Curso creado."), 201
+
+@app.post("/api/admin/lessons")
+@admin_required
+def admin_create_lesson():
+    data = request.get_json(silent=True) or {}
+    if not db.session.get(Course, data.get("course_id")) or not data.get("title"):
+        return jsonify(error="Curso y título son obligatorios."), 400
+    lesson = Lesson(course_id=data["course_id"], title=data["title"], description=data.get("description", ""), content_url=data.get("content_url", ""), position=int(data.get("position", 1)), published=bool(data.get("published", False)))
+    db.session.add(lesson)
+    db.session.commit()
+    return jsonify(lesson_id=lesson.id), 201
+
+@app.post("/api/admin/questions")
+@admin_required
+def admin_create_question():
+    data = request.get_json(silent=True) or {}
+    if not db.session.get(Course, data.get("course_id")) or not data.get("prompt") or not isinstance(data.get("options"), list) or len(data["options"]) < 2:
+        return jsonify(error="Curso, pregunta y al menos dos opciones son obligatorios."), 400
+    answer = int(data.get("correct_option", -1))
+    if answer < 0 or answer >= len(data["options"]):
+        return jsonify(error="La respuesta correcta no coincide con las opciones."), 400
+    q = ExamQuestion(course_id=data["course_id"], prompt=data["prompt"], options_json=data["options"], correct_option=answer, explanation=data.get("explanation", ""))
+    db.session.add(q)
+    db.session.commit()
+    return jsonify(question_id=q.id), 201
+
+def seed_courses():
+    courses = [
+        ("introduccion-qgis","Introducción a QGIS","Capas, proyecciones y mapas.",0,"1 semana"),
+        ("google-earth-engine-inicio","Primeros pasos en Google Earth Engine","Visualización de imágenes satelitales.",0,"1 semana"),
+        ("arcgis-basico","ArcGIS Básico","Fundamentos de análisis espacial con ArcGIS.",30,"3 semanas"),
+        ("analisis-ambiental-cambios","Análisis Ambiental y Detección de Cambios","Landsat, Sentinel e índices espectrales.",30,"3 semanas"),
+        ("fundamentos-teledeteccion","Fundamentos de Teledetección","Bandas, firmas espectrales e índices.",0,"6 semanas"),
+        ("python-sig","Python para SIG","GeoPandas, Rasterio y automatización.",0,"6 semanas"),
+        ("arcgis-intermedio","ArcGIS Intermedio y Cartografía Temática","Geoprocesos y cartografía profesional.",90,"8 semanas"),
+        ("gee-avanzado","Google Earth Engine Avanzado","Series temporales y clasificación.",120,"8 semanas"),
+        ("ruta-sig","Ruta SIG desde cero","Ruta de aprendizaje de SIG.",0,"12 semanas"),
+        ("comunidad-geospatial","Comunidad Geospatial: Proyectos Abiertos","Proyectos colaborativos.",0,"12 semanas"),
+        ("especializacion-teledeteccion","Especialización en Teledetección Ambiental","Preprocesamiento, índices y cambios.",350,"16 semanas"),
+        ("diplomado-sig-geovisores","Diplomado en SIG y Geovisores Web","Bases de datos, APIs y mapas web.",480,"20 semanas"),
+    ]
+    for item in courses:
+        if not db.session.get(Course, item[0]):
+            db.session.add(Course(id=item[0], title=item[1], description=item[2], price_pen=item[3], duration=item[4]))
+    db.session.commit()
+
+with app.app_context():
+    db.create_all()
+    seed_courses()
+    admin_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
+    admin_password = os.getenv("ADMIN_PASSWORD", "")
+    if admin_email and admin_password and not User.query.filter_by(email=admin_email).first():
+        db.session.add(User(name="Administrador GEOSPATIAL_PERU", email=admin_email, password_hash=generate_password_hash(admin_password), role="admin"))
+        db.session.commit()
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
