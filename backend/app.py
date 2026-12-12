@@ -209,7 +209,7 @@ def lessons(enrollment_id):
     for lesson in rows:
         url = lesson.content_url or ""
         if url.startswith("s3://"):
-            _, bucket, key = url.split("/", 2)
+            bucket, key = url[5:].split("/", 1)
             client = boto3.client("s3", endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"), region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"), aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
             url = client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=600)
         output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "position": lesson.position})
