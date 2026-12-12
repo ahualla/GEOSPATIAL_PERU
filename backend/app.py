@@ -10,6 +10,8 @@ from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import func
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 app = Flask(__name__)
 database_url = os.getenv("DATABASE_URL", "sqlite:///geospatial_peru.db")
@@ -126,16 +128,7 @@ def api_health():
 
 @app.post("/api/auth/register")
 def register():
-    data = request.get_json(silent=True) or {}
-    name, email, password = (data.get("name") or "").strip(), (data.get("email") or "").strip().lower(), data.get("password") or ""
-    if not name or len(name) > 140 or "@" not in email or len(password) < 10:
-        return jsonify(error="Completa tu nombre y correo; la contraseña debe tener al menos 10 caracteres."), 400
-    if User.query.filter(func.lower(User.email) == email).first():
-        return jsonify(error="Ya existe una cuenta con ese correo."), 409
-    user = User(name=name, email=email, password_hash=generate_password_hash(password))
-    db.session.add(user)
-    db.session.commit()
-    return jsonify(message="Cuenta creada.", user=user_payload(user)), 201
+    return jsonify(error="El registro público está deshabilitado. Solicita tus credenciales por WhatsApp al +51 942 827 023."), 403
 
 @app.post("/api/auth/login")
 def login():
@@ -212,7 +205,15 @@ def lessons(enrollment_id):
     if enrollment.status not in ("approved", "retake_authorized", "completed"):
         return jsonify(error="El acceso al aula está pendiente de validación."), 403
     rows = Lesson.query.filter_by(course_id=enrollment.course_id, published=True).order_by(Lesson.position).all()
-    return jsonify(lessons=[{"id": x.id, "title": x.title, "description": x.description, "content_url": x.content_url, "position": x.position} for x in rows])
+    output = []
+    for lesson in rows:
+        url = lesson.content_url or ""
+        if url.startswith("s3://"):
+            _, bucket, key = url.split("/", 2)
+            client = boto3.client("s3", endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"), region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"), aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
+            url = client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=600)
+        output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "position": lesson.position})
+    return jsonify(lessons=output)
 
 @app.get("/api/enrollments/<int:enrollment_id>/exam")
 @jwt_required()
@@ -388,16 +389,65 @@ def admin_create_course():
     db.session.commit()
     return jsonify(message="Curso creado."), 201
 
+@app.post("/api/admin/students")
+@admin_required
+def admin_create_student():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    course = db.session.get(Course, data.get("course_id"))
+    if not name or len(name) > 140 or "@" not in email or len(password) < 10 or not course:
+        return jsonify(error="Completa nombre, correo, contraseña de al menos 10 caracteres y curso válido."), 400
+    if User.query.filter(func.lower(User.email) == email).first():
+        return jsonify(error="Ya existe una cuenta con ese correo."), 409
+    user = User(name=name, email=email, password_hash=generate_password_hash(password), role="student")
+    db.session.add(user)
+    db.session.flush()
+    enrollment = Enrollment(user_id=user.id, course_id=course.id, status="approved", approved_at=utcnow(), payment_notes="Alta y habilitación realizadas por administración.")
+    db.session.add(enrollment)
+    db.session.commit()
+    return jsonify(message="Estudiante creado y curso habilitado.", student=user_payload(user), enrollment_id=enrollment.id), 201
+
 @app.post("/api/admin/lessons")
 @admin_required
 def admin_create_lesson():
-    data = request.get_json(silent=True) or {}
-    if not db.session.get(Course, data.get("course_id")) or not data.get("title"):
+    data = request.form if request.form else (request.get_json(silent=True) or {})
+    course_id = data.get("course_id")
+    title = (data.get("title") or "").strip()
+    course = db.session.get(Course, course_id)
+    if not course or not title:
         return jsonify(error="Curso y título son obligatorios."), 400
-    lesson = Lesson(course_id=data["course_id"], title=data["title"], description=data.get("description", ""), content_url=data.get("content_url", ""), position=int(data.get("position", 1)), published=bool(data.get("published", False)))
+    content_url = (data.get("content_url") or "").strip()
+    material = request.files.get("material")
+    uploaded = False
+    if material and material.filename:
+        if not material.filename.lower().endswith(".pdf") or material.mimetype not in ("application/pdf", "application/octet-stream"):
+            return jsonify(error="Solo se permiten archivos PDF."), 400
+        material.stream.seek(0, os.SEEK_END)
+        size = material.stream.tell()
+        material.stream.seek(0)
+        if size > 25 * 1024 * 1024:
+            return jsonify(error="El PDF supera el límite de 25 MB."), 413
+        endpoint = os.getenv("AWS_ENDPOINT_URL_S3", "").strip()
+        bucket = os.getenv("S3_BUCKET", "geospatial-peru-materiales").strip()
+        access = os.getenv("AWS_ACCESS_KEY_ID", "")
+        secret = os.getenv("AWS_SECRET_ACCESS_KEY", "")
+        if not endpoint or not access or not secret:
+            return jsonify(error="Falta configurar el almacenamiento S3 en Render."), 503
+        client = boto3.client("s3", endpoint_url=endpoint, region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=access, aws_secret_access_key=secret)
+        key = "cursos/" + course_id + "/" + uuid.uuid4().hex + ".pdf"
+        try:
+            client.put_object(Bucket=bucket, Key=key, Body=material.stream, ContentType="application/pdf", ContentDisposition="inline")
+        except (BotoCoreError, ClientError):
+            app.logger.exception("Error al subir material PDF a Object Storage")
+            return jsonify(error="No se pudo guardar el PDF. Verifica bucket y credenciales S3 en Render."), 502
+        content_url = "s3://" + bucket + "/" + key
+        uploaded = True
+    lesson = Lesson(course_id=course_id, title=title, description=data.get("description", ""), content_url=content_url, position=int(data.get("position", 1)), published=data.get("published") in (True, "true", "on", "1"))
     db.session.add(lesson)
     db.session.commit()
-    return jsonify(lesson_id=lesson.id), 201
+    return jsonify(lesson_id=lesson.id, uploaded=uploaded), 201
 
 @app.post("/api/admin/questions")
 @admin_required
