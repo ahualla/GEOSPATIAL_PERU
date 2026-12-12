@@ -43,7 +43,7 @@
         <h3>${c.t}</h3><p>${c.d}</p>
         <div class="meta">⏱ ${c.w} · 💻 Virtual · 🛠 ${c.tools}</div>
         <div class="price ${free?'free':''}">${free?'Gratis':'S/ '+c.precio}</div>
-        <a class="btn" href="aula.html?course=${encodeURIComponent(c.id)}">${free?'Acceder gratis':'Matricularme'}</a>
+        <a class="btn" href="${wa('Hola, deseo información e inscripción al curso: '+c.t+'. ¿Podrían indicarme los pasos y requisitos?')}" target="_blank" rel="noopener">${free?'Consultar acceso':'Inscribirme por WhatsApp'}</a>
       </article>`;
     }).join('') || '<p class="muted">No hay cursos con esos filtros.</p>';
   }
