@@ -14,10 +14,13 @@ from sqlalchemy import func
 app = Flask(__name__)
 database_url = os.getenv("DATABASE_URL", "sqlite:///geospatial_peru.db")
 if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql://", 1)
+    database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
+elif database_url.startswith("postgresql://"):
+    database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 app.config.update(
     SQLALCHEMY_DATABASE_URI=database_url,
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "pool_recycle": 300},
     JWT_SECRET_KEY=os.getenv("JWT_SECRET_KEY", ""),
     JWT_ACCESS_TOKEN_EXPIRES=timedelta(hours=12),
 )
