@@ -9,7 +9,12 @@ function message(text,error=false){const el=$('#message');el.textContent=text;el
 async function call(path,opts={}){if(!api())throw Error('Primero configura la URL del backend.');const r=await fetch(api()+path,{...opts,headers:{...headers(),...(opts.headers||{})}});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'No se pudo completar la solicitud.');return data;}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function session(user){$('#session').classList.toggle('hidden',!user);$('#welcome').textContent=user?'Sesión iniciada: '+user.name+' ('+user.email+')':'';}
-async function loadCourses(){try{const d=await call('/api/courses');$('#courses').innerHTML=d.courses.map(c=>'<article class="course-row"><h3>'+esc(c.title)+'</h3><p>'+esc(c.description||'')+'</p><p><b>'+(c.price_pen===0?'Gratis':'S/ '+c.price_pen.toFixed(2))+'</b> · '+esc(c.duration||'')+'</p><button class="btn" data-enroll="'+esc(c.id)+'">Solicitar matrícula</button></article>').join('')||'<p>No hay cursos publicados.</p>';}catch(e){$('#courses').textContent=e.message;}}
+async function loadCourses(){try{
+const d=await call('/api/courses');
+$('#courses').innerHTML=d.courses.map(c=>'<article class="course-row" id="course-'+esc(c.id)+'"><h3>'+esc(c.title)+'</h3><p>'+esc(c.description||'')+'</p><p><b>'+(c.price_pen===0?'Gratis':'S/ '+c.price_pen.toFixed(2))+'</b> · '+esc(c.duration||'')+'</p><button class="btn" data-enroll="'+esc(c.id)+'">Solicitar matrícula</button></article>').join('')||'<p>No hay cursos publicados.</p>';
+const selected=new URLSearchParams(window.location.search).get('course');
+if(selected){const card=document.getElementById('course-'+selected);if(card){card.scrollIntoView({behavior:'smooth',block:'center'});card.style.borderColor='#0e9aa7';message('Curso seleccionado. Inicia sesión o crea tu cuenta para solicitar matrícula.');}}
+}catch(e){$('#courses').textContent=e.message;}}
 async function loadMine(){if(!token){$('#enrollments').textContent='Inicia sesión para consultar tus matrículas.';return;}try{const d=await call('/api/my/enrollments');$('#enrollments').innerHTML=d.enrollments.map(e=>{
 const canLearn=['approved','completed','retake_authorized'].includes(e.status);
 const canExam=['approved','retake_authorized'].includes(e.status);
