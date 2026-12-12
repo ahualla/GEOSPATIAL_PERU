@@ -161,10 +161,18 @@ def create_enrollment():
     existing = enrollment_for(user.id, course_id)
     if existing:
         return jsonify(error="Ya tienes una matrícula para este curso.", enrollment_id=existing.id, status=existing.status), 409
-    enrollment = Enrollment(user_id=user.id, course_id=course_id, payment_reference=(data.get("payment_reference") or "")[:180], payment_notes=(data.get("payment_notes") or "")[:2000])
+    is_free = float(course.price_pen or 0) <= 0
+    enrollment = Enrollment(
+        user_id=user.id, course_id=course_id,
+        status="approved" if is_free else "pending_payment",
+        approved_at=utcnow() if is_free else None,
+        payment_reference=(data.get("payment_reference") or "")[:180],
+        payment_notes=(data.get("payment_notes") or "")[:2000]
+    )
     db.session.add(enrollment)
     db.session.commit()
-    return jsonify(message="Solicitud registrada. Tu acceso se habilitará cuando se valide el pago.", enrollment_id=enrollment.id, status=enrollment.status), 201
+    message = "Matrícula gratuita confirmada. Ya puedes ingresar al aula." if is_free else "Solicitud registrada. Tu acceso se habilitará cuando se valide el pago."
+    return jsonify(message=message, enrollment_id=enrollment.id, status=enrollment.status), 201
 
 @app.get("/api/my/enrollments")
 @jwt_required()
@@ -250,7 +258,60 @@ def certificate(enrollment_id):
     if not cert.issued_at:
         cert.issued_at = utcnow()
         db.session.commit()
-    return jsonify(certificate_url=f"/api/certificates/verify/{cert.verification_code}", verification_code=cert.verification_code, issued_at=cert.issued_at.isoformat())
+    return jsonify(
+        certificate_pdf_url=f"/api/certificates/{enrollment_id}/pdf",
+        verification_url=f"/api/certificates/verify/{cert.verification_code}",
+        verification_code=cert.verification_code,
+        issued_at=cert.issued_at.isoformat()
+    )
+
+@app.get("/api/certificates/<int:enrollment_id>/pdf")
+@jwt_required()
+def certificate_pdf(enrollment_id):
+    from io import BytesIO
+    from reportlab.lib.pagesizes import landscape, A4
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+
+    user = current_user()
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    cert = Certificate.query.filter_by(enrollment_id=enrollment_id).first()
+    if not enrollment or enrollment.user_id != user.id or not cert or not cert.issued_at:
+        return jsonify(error="Certificado no disponible."), 404
+    if cert.eligible_at > utcnow():
+        return jsonify(error="Aún no se cumplen los cinco días calendario."), 403
+    course = db.session.get(Course, enrollment.course_id)
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), rightMargin=55, leftMargin=55, topMargin=45, bottomMargin=45)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("CertTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=28, leading=34, alignment=TA_CENTER, textColor=colors.HexColor("#022c44"), spaceAfter=18)
+    name_style = ParagraphStyle("CertName", parent=styles["Heading1"], fontName="Helvetica-Bold", fontSize=24, leading=30, alignment=TA_CENTER, textColor=colors.HexColor("#0e7f83"), spaceBefore=12, spaceAfter=12)
+    body_style = ParagraphStyle("CertBody", parent=styles["BodyText"], fontSize=13, leading=20, alignment=TA_CENTER)
+    story = [
+        Paragraph("GEOSPATIAL_PERU", title_style),
+        Paragraph("CERTIFICADO DE APROBACIÓN", styles["Heading2"]),
+        Spacer(1, 20),
+        Paragraph("Se otorga el presente certificado a", body_style),
+        Spacer(1, 8),
+        Paragraph(user.name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), name_style),
+        Paragraph("Por haber aprobado satisfactoriamente el curso", body_style),
+        Spacer(1, 8),
+        Paragraph("<b>" + (course.title if course else enrollment.course_id).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</b>", body_style),
+        Spacer(1, 25),
+        Paragraph("Emitido el " + cert.issued_at.strftime("%d/%m/%Y") + " · Código de verificación: " + cert.verification_code, body_style),
+        Spacer(1, 8),
+        Paragraph("Verificación pública: " + request.host_url.rstrip("/") + "/api/certificates/verify/" + cert.verification_code, ParagraphStyle("Verify", parent=body_style, fontSize=9)),
+        Spacer(1, 20),
+        Table([["GEOSPATIAL_PERU · Formación en SIG y Teledetección"]], colWidths=[650], style=TableStyle([
+            ("ALIGN", (0,0), (-1,-1), "CENTER"), ("TEXTCOLOR", (0,0), (-1,-1), colors.HexColor("#5b6b7a")),
+            ("LINEABOVE", (0,0), (-1,-1), 1, colors.HexColor("#c9a24b")), ("TOPPADDING", (0,0), (-1,-1), 12)
+        ]))
+    ]
+    doc.build(story)
+    buffer.seek(0)
+    return send_file(buffer, mimetype="application/pdf", as_attachment=True, download_name="Certificado_GEosPATIAL_PERU.pdf")
 
 @app.get("/api/certificates/verify/<code>")
 def verify_certificate(code):
@@ -262,11 +323,23 @@ def verify_certificate(code):
     course = db.session.get(Course, enrollment.course_id) if enrollment else None
     return jsonify(valid=True, holder=user.name if user else None, course=course.title if course else None, issued_at=cert.issued_at.isoformat(), issuer="GEOSPATIAL_PERU", verification_code=cert.verification_code)
 
+@app.get("/api/admin/stats")
+@admin_required
+def admin_stats():
+    return jsonify(
+        students=User.query.filter_by(role="student").count(),
+        courses=Course.query.filter_by(active=True).count(),
+        pending=Enrollment.query.filter_by(status="pending_payment").count(),
+        active=Enrollment.query.filter_by(status="approved").count(),
+        failed=Enrollment.query.filter_by(status="failed").count(),
+        passed=Enrollment.query.filter_by(status="completed").count()
+    )
+
 @app.get("/api/admin/enrollments")
 @admin_required
 def admin_enrollments():
     rows = Enrollment.query.order_by(Enrollment.enrolled_at.desc()).all()
-    return jsonify(enrollments=[{"id": e.id, "student": db.session.get(User, e.user_id).email, "course_id": e.course_id, "status": e.status, "payment_reference": e.payment_reference, "payment_notes": e.payment_notes} for e in rows])
+    return jsonify(enrollments=[{"id": e.id, "student": db.session.get(User, e.user_id).email, "student_name": db.session.get(User, e.user_id).name, "course_id": e.course_id, "course_title": db.session.get(Course, e.course_id).title if db.session.get(Course, e.course_id) else e.course_id, "status": e.status, "payment_reference": e.payment_reference, "payment_notes": e.payment_notes, "enrolled_at": e.enrolled_at.isoformat() if e.enrolled_at else None} for e in rows])
 
 @app.post("/api/admin/enrollments/<int:enrollment_id>/approve")
 @admin_required
