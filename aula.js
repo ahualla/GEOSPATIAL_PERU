@@ -15,7 +15,20 @@ $('#saveApi').onclick=()=>{localStorage.setItem('gp_api',api());$('#apiState').t
 $('#login').onsubmit=async e=>{e.preventDefault();try{const d=await call('/api/auth/login',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});token=d.access_token;localStorage.setItem('gp_token',token);session(d.user);message('Bienvenido al aula.');await loadMine();}catch(x){message(x.message,true);}};
 $('#register').onsubmit=async e=>{e.preventDefault();try{const d=await call('/api/auth/register',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});message(d.message+' Ahora inicia sesión.');e.target.reset();}catch(x){message(x.message,true);}};
 $('#logout').onclick=()=>{token='';localStorage.removeItem('gp_token');session(null);loadMine();message('Sesión cerrada.');};
-document.addEventListener('click',async e=>{const enroll=e.target.closest('[data-enroll]');const cert=e.target.closest('[data-cert]');try{if(enroll){if(!token)throw Error('Inicia sesión antes de solicitar matrícula.');const d=await call('/api/enrollments',{method:'POST',body:JSON.stringify({course_id:enroll.dataset.enroll})});message(d.message);await loadMine();}if(cert){const d=await call('/api/certificates/'+cert.dataset.cert);window.open(api()+d.certificate_pdf_url,'_blank','noopener');}}catch(x){message(x.message,true);}});
+document.addEventListener('click',async e=>{const enroll=e.target.closest('[data-enroll]');const cert=e.target.closest('[data-cert]');try{if(enroll){
+if(!token)throw Error('Inicia sesión antes de solicitar matrícula.');
+const catalog=await call('/api/courses');
+const course=catalog.courses.find(x=>x.id===enroll.dataset.enroll);
+let payment_reference='',payment_notes='';
+if(course && Number(course.price_pen)>0){
+payment_reference=window.prompt('Para solicitar este curso de pago, primero coordina el medio de pago con GEOSPATIAL_PERU por WhatsApp (+51 942 827 023). Luego escribe aquí el número de operación o referencia:');
+if(payment_reference===null)return;
+if(!payment_reference.trim())throw Error('Escribe la referencia de pago para enviar tu solicitud.');
+payment_notes='El alumno declara haber realizado el pago; pendiente de validación administrativa.';
+}
+const d=await call('/api/enrollments',{method:'POST',body:JSON.stringify({course_id:enroll.dataset.enroll,payment_reference,payment_notes})});
+message(d.message);await loadMine();
+}if(cert){const d=await call('/api/certificates/'+cert.dataset.cert);window.open(api()+d.certificate_pdf_url,'_blank','noopener');}}catch(x){message(x.message,true);}});
 if(api()){$('#apiState').textContent=' URL configurada.';loadCourses();}
 if(token){call('/api/auth/me').then(d=>session(d.user)).catch(()=>{token='';localStorage.removeItem('gp_token');session(null);});loadMine();}
 })();
