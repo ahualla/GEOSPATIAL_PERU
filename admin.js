@@ -20,6 +20,24 @@ $('#loadMaterials').onclick=loadMaterials;
 $('#materialCourse').addEventListener('change',loadMaterials);
 $('#materialsList').addEventListener('click',async e=>{const save=e.target.closest('[data-save-session]'),del=e.target.closest('[data-delete-session]'),pdf=e.target.closest('[data-delete-material]');try{if(save){const card=save.closest('[data-session]'),value=k=>card.querySelector('[data-field="'+k+'"]');await api('/api/admin/lessons/'+save.dataset.saveSession,{method:'PUT',body:JSON.stringify({title:value('title').value,description:value('description').value,position:value('position').value,youtube_url:value('youtube_url').value,drive_url:value('drive_url').value,published:value('published').checked})});msg('Sesión actualizada.');await loadMaterials();}if(pdf){if(!confirm('¿Eliminar el PDF? La sesión se conservará.'))return;await api('/api/admin/lessons/'+pdf.dataset.deleteMaterial+'/material',{method:'DELETE'});msg('PDF eliminado.');await loadMaterials();}if(del){if(!confirm('¿Eliminar esta sesión y su PDF asociado? Esta acción no se puede deshacer.'))return;await api('/api/admin/lessons/'+del.dataset.deleteSession,{method:'DELETE'});msg('Sesión eliminada.');await loadMaterials();}}catch(x){msg(x.message,true);}});
 $('#materialsList').addEventListener('change',async e=>{const input=e.target.closest('[data-replace]');if(!input||!input.files.length)return;const id=input.dataset.replace,fd=new FormData();fd.append('material',input.files[0]);try{await api('/api/admin/lessons/'+id+'/material',{method:'PUT',body:fd});msg('PDF guardado correctamente.');await loadMaterials();}catch(x){msg(x.message,true);}finally{input.value='';}});
+$('#lessonForm').onsubmit=async e=>{
+e.preventDefault();
+const form=e.currentTarget,button=form.querySelector('button[type="submit"],button:not([type])'),courseId=form.elements.course_id.value;
+if(button){button.disabled=true;button.textContent='Guardando…';}
+try{
+const fd=new FormData(form);
+const result=await api('/api/admin/lessons',{method:'POST',body:fd});
+msg(result.uploaded?'Sesión guardada y PDF almacenado correctamente.':'Sesión guardada correctamente. No se adjuntó PDF.');
+$('#materialCourse').value=courseId;
+form.reset();
+const courseSelect=form.elements.course_id;
+if(courseSelect)courseSelect.value=courseId;
+const position=form.elements.position;
+if(position)position.value='1';
+await loadMaterials();
+}catch(x){msg('No se pudo guardar la sesión: '+x.message,true);}
+finally{if(button){button.disabled=false;button.textContent='Guardar lección';}}
+};
 $('#questionForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),opts=f.get('options').split('\n').map(x=>x.trim()).filter(Boolean),correct=Number(f.get('correct_option'))-1;try{await api('/api/admin/questions',{method:'POST',body:JSON.stringify({course_id:f.get('course_id'),prompt:f.get('prompt'),options:opts,correct_option:correct,explanation:f.get('explanation')})});msg('Pregunta guardada.');e.target.reset();}catch(x){msg(x.message,true);}};
 $('#studentForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/api/admin/students',{method:'POST',body:JSON.stringify({name:f.get('name'),email:f.get('email'),password:f.get('password'),course_id:f.get('course_id')})});msg('Estudiante creado y curso habilitado. Entrega sus credenciales por un canal privado.');e.target.reset();await refresh();}catch(x){msg(x.message,true);}};
 $('#courseForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/api/admin/courses',{method:'POST',body:JSON.stringify({id:f.get('id'),title:f.get('title'),description:f.get('description'),price_pen:Number(f.get('price_pen')),duration:f.get('duration')})});msg('Curso creado.');e.target.reset();await refresh();}catch(x){msg(x.message,true);}};
