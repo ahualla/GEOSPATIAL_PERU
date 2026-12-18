@@ -33,3 +33,33 @@ Backend Flask inicial para matrículas, control de acceso, evaluaciones y certif
 
 ## Importante antes de abrir matrículas
 Este primer backend no procesa tarjetas ni confirma transferencias automáticamente: el pago se revisa manualmente desde administración. Tampoco incluye aún un panel visual de administración ni contenido didáctico cargado; los endpoints permiten registrar lecciones y preguntas. No publiques credenciales en GitHub.
+
+
+## Evaluaciones ponderadas y recursos multimedia
+
+La rama de actualización incorpora cuestionarios por sesión y examen final:
+
+- Los cuestionarios de clase se registran una vez por sesión. Desaprobar uno no bloquea el avance.
+- Para habilitar el examen final deben haberse enviado los cuestionarios publicados de las sesiones que tengan evaluación.
+- El promedio de cuestionarios representa el 75% y la mejor nota del examen final representa el 25%.
+- La nota mínima aprobatoria es 13/20 sobre la nota final ponderada.
+- El examen final tiene dos intentos; se conserva la nota más alta. Si se agotan, administración puede autorizar un intento adicional.
+- Los archivos de preguntas admiten PNG/JPG/WEBP, MP4, PDF, TXT, PY, R y CSV. MP4 hasta 100 MB; otros recursos hasta 25 MB. Se almacenan en S3 compatible, nunca en GitHub.
+- Las respuestas correctas se mantienen en el backend y no se incluyen en los payloads del estudiante.
+
+### Notificaciones por correo
+
+Para avisar al administrador cuando un alumno aprueba, configura en Render:
+
+- `SMTP_HOST`
+- `SMTP_PORT` (587 por defecto)
+- `SMTP_USER`
+- `SMTP_PASSWORD`
+- `SMTP_FROM` (opcional; por defecto usa SMTP_USER)
+- `ADMIN_NOTIFICATION_EMAIL` (por defecto `proyectos.ing.ambientales@gmail.com`)
+
+Sin SMTP configurado, el flujo académico sigue funcionando, pero el aviso no se envía y queda registrado en los logs.
+
+### Migración
+
+Al iniciar, la API agrega de forma aditiva las columnas nuevas de `exam_question` y `exam_attempt`; las preguntas antiguas se conservan como examen final. Antes de desplegar en producción, realiza una copia de seguridad de PostgreSQL.
