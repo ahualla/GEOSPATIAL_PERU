@@ -1,6 +1,8 @@
 import os
 import io
 import uuid
+import smtplib
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
@@ -39,6 +41,34 @@ def as_utc(value):
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+def notify_admin_course_passed(student, course, enrollment, final_grade, best_exam):
+    host=os.getenv("SMTP_HOST","").strip()
+    if not host:
+        app.logger.warning("Notificación por correo omitida: configura SMTP_HOST/SMTP_USER/SMTP_PASSWORD en Render.")
+        return False
+    message=EmailMessage()
+    message["Subject"]="GEOSPATIAL_PERU | Curso aprobado: "+course.title
+    message["From"]=os.getenv("SMTP_FROM",os.getenv("SMTP_USER",""))
+    message["To"]=os.getenv("ADMIN_NOTIFICATION_EMAIL","proyectos.ing.ambientales@gmail.com")
+    message.set_content(
+        "Un estudiante aprobó un curso en GEOSPATIAL_PERU.\n\n"
+        "Estudiante: "+student.name+"\nCorreo: "+student.email+"\n"
+        "Curso: "+course.title+"\nMatrícula: "+str(enrollment.id)+"\n"
+        "Mejor nota del examen final: "+str(best_exam)+"/20\n"
+        "Nota final ponderada: "+str(final_grade)+"/20\n"
+        "El certificado queda programado para estar disponible cinco días calendario después de la aprobación."
+    )
+    try:
+        port=int(os.getenv("SMTP_PORT","587"))
+        with smtplib.SMTP(host,port,timeout=20) as server:
+            server.starttls()
+            server.login(os.getenv("SMTP_USER",""),os.getenv("SMTP_PASSWORD",""))
+            server.send_message(message)
+        return True
+    except Exception:
+        app.logger.exception("No se pudo enviar el aviso de aprobación por correo.")
+        return False
 
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -321,6 +351,11 @@ def submit_exam(enrollment_id):
         if not Certificate.query.filter_by(enrollment_id=enrollment.id).first(): db.session.add(Certificate(enrollment_id=enrollment.id,eligible_at=utcnow()+timedelta(days=5)))
     elif used+1>=limit: enrollment.status="failed"
     db.session.commit()
+    if passed:
+        student=db.session.get(User,enrollment.user_id)
+        course=db.session.get(Course,enrollment.course_id)
+        if student and course:
+            notify_admin_course_passed(student,course,enrollment,final_grade,best)
     return jsonify(score=score,best_final_score=best,class_average=avg,final_grade=final_grade,passed=passed,attempt_number=used+1,attempts_remaining=max(0,limit-used-1),minimum_score=13,message=("¡Curso aprobado! Nota final "+str(final_grade)+"/20. Certificado disponible en cinco días." if passed else ("Te queda un intento; se conservará la mejor nota." if used==0 else "Agotaste tus intentos. Solicita autorización a soporte.")))
 
 @app.get("/api/certificates/<int:enrollment_id>")
