@@ -786,7 +786,7 @@ def seed_courses():
 
 with app.app_context():
     db.create_all()
-    schema_additions={"exam_question":{"lesson_id":"INTEGER","exam_type":"VARCHAR(16) NOT NULL DEFAULT 'final'","media_url":"TEXT DEFAULT ''","media_type":"VARCHAR(40) DEFAULT ''","options_media_json":"JSON","position":"INTEGER DEFAULT 1","published":"BOOLEAN DEFAULT TRUE"},"exam_attempt":{"lesson_id":"INTEGER","attempt_type":"VARCHAR(16) NOT NULL DEFAULT 'final'"}}
+    schema_additions={"exam_question":{"lesson_id":"INTEGER","exam_type":"VARCHAR(16) NOT NULL DEFAULT 'final'","media_url":"TEXT DEFAULT ''","media_type":"VARCHAR(40) DEFAULT ''","question_type":"VARCHAR(40) DEFAULT 'multiple_choice'","options_media_json":"JSON","position":"INTEGER DEFAULT 1","published":"BOOLEAN DEFAULT TRUE"},"exam_attempt":{"lesson_id":"INTEGER","attempt_type":"VARCHAR(16) NOT NULL DEFAULT 'final'"}}
     with db.engine.begin() as connection:
         for table,columns in schema_additions.items():
             existing={x["name"] for x in inspect(db.engine).get_columns(table)}
