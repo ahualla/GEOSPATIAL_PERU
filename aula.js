@@ -3,8 +3,7 @@
 const $=s=>document.querySelector(s);
 let token=localStorage.getItem('gp_token')||'';
 const DEFAULT_API='https://geospatial-peru-aula-nnp1.onrender.com';
-const apiInput=$('#api');apiInput.value=localStorage.getItem('gp_api')||DEFAULT_API;
-const api=()=>apiInput.value.trim().replace(/\/$/,'');
+const api=()=>DEFAULT_API;
 const headers=()=>({'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})});
 function resource(url,type){if(!url)return '';const safe=esc(url);if((type||'').startsWith('image/'))return '<img src="'+safe+'" alt="Recurso de evaluación" style="max-width:100%;max-height:360px;border-radius:10px;display:block;margin:10px 0">';if((type||'').startsWith('video/'))return '<video controls preload="metadata" src="'+safe+'" style="max-width:100%;max-height:420px;display:block;margin:10px 0"></video>';return '<p><a class="btn ghost" href="'+safe+'" target="_blank" rel="noopener">Abrir recurso adjunto</a></p>';}
 function renderQuestions(qs){return qs.map((q,i)=>'<fieldset class="course-row"><legend><b>'+(i+1)+'. '+esc(q.prompt)+'</b></legend>'+resource(q.media_url,q.media_type)+q.options.map((o,j)=>'<label style="display:block;padding:8px">'+(q.options_media&&q.options_media[j]?resource(q.options_media[j].url,q.options_media[j].type):'')+'<input type="radio" name="q_'+q.id+'" value="'+j+'" required> '+esc(o)+'</label>').join('')+'</fieldset>').join('');}
