@@ -46,7 +46,7 @@ async function loadQuizEditor(){
  const [lessons,questions]=await Promise.all([api('/api/admin/lessons?course_id='+encodeURIComponent(course)),api('/api/admin/questions?course_id='+encodeURIComponent(course))]);
  $('#quizLesson').innerHTML=lessons.lessons.map(x=>'<option value="'+x.id+'">'+x.position+'. '+esc(x.title)+'</option>').join('');
  $('#quizLessonWrap').classList.toggle('hidden',$('#quizType').value==='final');
- $('#questionList').innerHTML=questions.questions.map(q=>'<article class="item"><b>#'+q.id+' · '+(q.exam_type==='class'?'Cuestionario de clase':'Examen final')+'</b><p>'+esc(q.prompt)+'</p><p class="small">'+q.options.length+' alternativas · Correcta: '+(q.correct_option+1)+' · '+(q.published?'Publicado':'Borrador')+' · '+(q.media_url?'Recurso adjunto':'Sin recurso')+'</p><div class="actions"><button class="btn secondary" type="button" data-edit-question="'+q.id+'">Editar</button><button class="btn secondary" type="button" data-delete-question="'+q.id+'">Eliminar</button></div></article>').join('')||'<p>No hay preguntas creadas para este curso.</p>';
+ $('#questionList').innerHTML=questions.questions.map(q=>'<article class="item"><b>#'+q.id+' · '+(q.exam_type==='class'?'Cuestionario de clase':'Examen final')+'</b><p>'+esc(q.prompt)+'</p><p class="small">'+q.options.length+' alternativas · Correcta: '+(q.correct_option+1)+' · '+(q.published?'Publicado':'Borrador')+' · '+(q.media_url?'Recurso adjunto':'Sin recurso')+'</p><div class="actions"><button class="btn secondary" type="button" data-edit-question="'+q.id+'">Editar</button><label class="btn secondary" for="qmedia-'+q.id+'">Reemplazar adjuntos</label><input id="qmedia-'+q.id+'" data-replace-question-media="'+q.id+'" type="file" accept="image/png,image/jpeg,image/webp,video/mp4,application/pdf,text/plain,.py,.r,.csv" multiple hidden><button class="btn secondary" type="button" data-delete-question="'+q.id+'">Eliminar</button></div></article>').join('')||'<p>No hay preguntas creadas para este curso.</p>';
 }
 $('#quizCourse').addEventListener('change',loadQuizEditor);
 $('#quizType').addEventListener('change',()=>{const isClass=$('#quizType').value==='class';$('#quizLessonWrap').classList.toggle('hidden',!isClass);$('#quizLesson').required=isClass;});
@@ -59,6 +59,12 @@ $('#quizQuestionForm').onsubmit=async e=>{
  if($('#quizType').value==='final')fd.set('lesson_id','');
  try{await api('/api/admin/questions',{method:'POST',body:fd});msg('Pregunta guardada en el editor de evaluaciones.');form.reset();form.elements.position.value='1';form.elements.correct_option.value='1';form.elements.published.checked=true;await loadQuizEditor();}catch(x){msg(x.message,true);}
 };
+$('#questionList').addEventListener('change',async e=>{
+ const input=e.target.closest('[data-replace-question-media]');if(!input||!input.files.length)return;
+ const fd=new FormData();fd.append('media',input.files[0]);
+ for(let i=1;i<input.files.length;i++)fd.append('option_media',input.files[i]);
+ try{await api('/api/admin/questions/'+input.dataset.replaceQuestionMedia,{method:'PUT',body:fd});msg('Adjuntos de la pregunta actualizados.');await loadQuizEditor();}catch(x){msg(x.message,true);}finally{input.value='';}
+});
 $('#questionList').addEventListener('click',async e=>{
  const edit=e.target.closest('[data-edit-question]'),del=e.target.closest('[data-delete-question]');
  try{
