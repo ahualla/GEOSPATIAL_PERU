@@ -6,7 +6,20 @@
 <body><header class="nav"><a class="brand" href="index.html"><img src="logo.png" alt="GEOSPATIAL_PERU"></a><nav><a href="index.html">Sitio público</a></nav><a class="btn btn-sm" href="https://wa.me/51942827023">Soporte</a></header>
 <main class="admin"><p class="eyebrow">GEOSPATIAL_PERU · Gestión académica</p><h1>Panel de administración</h1><p class="small">Acceso restringido al usuario con rol administrador.</p>
 <section class="panel" id="loginPanel"><h2>Acceso administrativo</h2><form id="loginForm" class="forms"><div class="field"><label>Correo administrador</label><input name="email" type="email" required></div><div class="field"><label>Contraseña</label><input name="password" type="password" required></div><div class="field"><label>URL del backend Render</label><input id="api" placeholder="https://geospatial-peru-aula.onrender.com" required></div><div class="field" style="align-self:end"><button class="btn">Ingresar</button></div></form><p class="small">La URL se guarda en este navegador. Nunca compartas tus credenciales.</p></section>
-<div id="dashboard" class="hidden">
+<div id="dashboard" class="hidden"><section class="panel" id="quizEditor"><h2>Editor de evaluaciones</h2><p class="small">Crea cuestionarios por sesión y examen final. Puedes adjuntar imágenes, MP4, PDF, TXT, PY, R o CSV. Las respuestas correctas solo se envían al servidor.</p>
+<form id="quizQuestionForm" enctype="multipart/form-data" class="forms">
+<div class="field"><label>Curso</label><select id="quizCourse" name="course_id" class="courseOptions" required></select></div>
+<div class="field"><label>Tipo de evaluación</label><select id="quizType" name="exam_type"><option value="class">Cuestionario de clase</option><option value="final">Examen final</option></select></div>
+<div class="field" id="quizLessonWrap"><label>Sesión vinculada</label><select id="quizLesson" name="lesson_id" required></select></div>
+<div class="field"><label>Enunciado</label><textarea name="prompt" rows="3" required></textarea></div>
+<div class="field"><label>Recurso multimedia de la pregunta</label><input type="file" name="media" accept="image/png,image/jpeg,image/webp,video/mp4,application/pdf,text/plain,.py,.r,.csv"><span class="small">MP4 máximo 100 MB; otros archivos máximo 25 MB.</span></div>
+<div class="field"><label>Alternativas (una por línea, mínimo 2)</label><textarea name="options" rows="5" required placeholder="Alternativa A&#10;Alternativa B&#10;Alternativa C&#10;Alternativa D"></textarea></div>
+<div class="field"><label>Respuesta correcta (número de alternativa)</label><input name="correct_option" type="number" min="1" value="1" required></div>
+<div class="field"><label>Explicación de la respuesta</label><textarea name="explanation" rows="2"></textarea></div>
+<div class="field"><label>Orden</label><input name="position" type="number" min="1" value="1"></div>
+<div class="field"><label><input name="published" type="checkbox" checked style="width:auto"> Publicar evaluación</label></div>
+<div class="field"><button class="btn">Guardar pregunta</button></div>
+</form><div class="actions"><button class="btn secondary" id="loadQuestions" type="button">Actualizar preguntas</button></div><div id="questionList"></div></section>
 <section class="panel"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap"><h2>Resumen</h2><button id="logout" class="btn secondary">Cerrar sesión</button></div><div class="grid4" id="stats"></div><div id="msg" class="notice hidden" role="status"></div></section>
 <section class="panel"><h2>Matrículas y pagos</h2><p class="small">Aprueba solo después de comprobar el pago recibido. Los cursos gratuitos se habilitan automáticamente.</p><div id="enrollments">Cargando…</div></section>
 <section class="panel" id="materialsPanel"><h2>✏️ EDITAR SESIONES Y MATERIALES</h2><p class="small">Este es el panel para modificar sesiones que ya existen. Selecciona el curso: se cargarán automáticamente todas sus sesiones. Aquí puedes cambiar enlaces, PDF, título, descripción, orden y publicación.</p><div class="field"><label>Curso</label><select id="materialCourse" class="courseOptions"></select></div><button class="btn secondary" id="loadMaterials" type="button">Ver sesiones del curso</button><div id="materialsList" aria-live="polite"></div></section>
