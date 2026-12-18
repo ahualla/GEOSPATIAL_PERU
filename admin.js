@@ -11,6 +11,7 @@ $('#stats').innerHTML=Object.entries({'Alumnos':stats.students,'Cursos activos':
 $('#enrollments').innerHTML=enrs.enrollments.map(e=>'<article class="item"><b>#'+e.id+' · '+esc(e.course_title)+'</b><p>'+esc(e.student_name)+' · '+esc(e.student)+'</p><p>Estado: <b>'+esc(e.status)+'</b></p><p class="small">Referencia de pago: '+esc(e.payment_reference||'No indicada')+'<br>Notas: '+esc(e.payment_notes||'—')+'</p><div class="actions">'+(e.status==='pending_payment'?'<button class="btn" data-approve="'+e.id+'">Confirmar pago y habilitar</button>':'')+(e.status==='failed'?'<button class="btn secondary" data-retake="'+e.id+'">Autorizar nuevo intento</button>':'')+'</div></article>').join('')||'<p>No hay matrículas registradas.</p>';
 document.querySelectorAll('.courseOptions').forEach(sel=>sel.innerHTML=courses.courses.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.title)+'</option>').join(''));
 if($('#materialCourse') && $('#materialCourse').value) await loadMaterials();
+if($('#quizCourse') && $('#quizCourse').value) await loadQuizEditor();
 }
 $('#loginForm').onsubmit=async e=>{e.preventDefault();try{base=$('#api').value.trim().replace(/\/$/,'');localStorage.setItem('gp_api',base);const fd=new FormData(e.target);const d=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email:fd.get('email'),password:fd.get('password')})});if(d.user.role!=='admin')throw Error('Esta cuenta no tiene permisos de administración.');token=d.access_token;localStorage.setItem('gp_admin_token',token);$('#loginPanel').classList.add('hidden');$('#dashboard').classList.remove('hidden');await refresh();}catch(x){alert(x.message);}};
 $('#logout').onclick=()=>{token='';localStorage.removeItem('gp_admin_token');$('#dashboard').classList.add('hidden');$('#loginPanel').classList.remove('hidden');};
@@ -39,6 +40,39 @@ await loadMaterials();
 finally{if(button){button.disabled=false;button.textContent='Guardar lección';}}
 };
 $('#questionForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target),opts=f.get('options').split('\n').map(x=>x.trim()).filter(Boolean),correct=Number(f.get('correct_option'))-1;try{await api('/api/admin/questions',{method:'POST',body:JSON.stringify({course_id:f.get('course_id'),prompt:f.get('prompt'),options:opts,correct_option:correct,explanation:f.get('explanation')})});msg('Pregunta guardada.');e.target.reset();}catch(x){msg(x.message,true);}};
+async function loadQuizEditor(){
+ const course=$('#quizCourse').value;
+ if(!course)return;
+ const [lessons,questions]=await Promise.all([api('/api/admin/lessons?course_id='+encodeURIComponent(course)),api('/api/admin/questions?course_id='+encodeURIComponent(course))]);
+ $('#quizLesson').innerHTML=lessons.lessons.map(x=>'<option value="'+x.id+'">'+x.position+'. '+esc(x.title)+'</option>').join('');
+ $('#quizLessonWrap').classList.toggle('hidden',$('#quizType').value==='final');
+ $('#questionList').innerHTML=questions.questions.map(q=>'<article class="item"><b>#'+q.id+' · '+(q.exam_type==='class'?'Cuestionario de clase':'Examen final')+'</b><p>'+esc(q.prompt)+'</p><p class="small">'+q.options.length+' alternativas · Correcta: '+(q.correct_option+1)+' · '+(q.published?'Publicado':'Borrador')+' · '+(q.media_url?'Recurso adjunto':'Sin recurso')+'</p><div class="actions"><button class="btn secondary" type="button" data-edit-question="'+q.id+'">Editar</button><button class="btn secondary" type="button" data-delete-question="'+q.id+'">Eliminar</button></div></article>').join('')||'<p>No hay preguntas creadas para este curso.</p>';
+}
+$('#quizCourse').addEventListener('change',loadQuizEditor);
+$('#quizType').addEventListener('change',()=>{$('#quizLessonWrap').classList.toggle('hidden',$('#quizType').value==='final');});
+$('#loadQuestions').onclick=loadQuizEditor;
+$('#quizQuestionForm').onsubmit=async e=>{
+ e.preventDefault();const form=e.currentTarget,fd=new FormData(form);
+ fd.set('options',JSON.stringify(String(fd.get('options')).split('\n').map(x=>x.trim()).filter(Boolean)));
+ fd.set('correct_option',String(Number(fd.get('correct_option'))-1));
+ fd.set('published',form.elements.published.checked?'true':'false');
+ if($('#quizType').value==='final')fd.set('lesson_id','');
+ try{await api('/api/admin/questions',{method:'POST',body:fd});msg('Pregunta guardada en el editor de evaluaciones.');form.reset();form.elements.position.value='1';form.elements.correct_option.value='1';form.elements.published.checked=true;await loadQuizEditor();}catch(x){msg(x.message,true);}
+};
+$('#questionList').addEventListener('click',async e=>{
+ const edit=e.target.closest('[data-edit-question]'),del=e.target.closest('[data-delete-question]');
+ try{
+ if(del){if(!confirm('¿Eliminar esta pregunta?'))return;await api('/api/admin/questions/'+del.dataset.deleteQuestion,{method:'DELETE'});msg('Pregunta eliminada.');await loadQuizEditor();}
+ if(edit){const id=edit.dataset.editQuestion;const list=await api('/api/admin/questions?course_id='+encodeURIComponent($('#quizCourse').value));const q=list.questions.find(x=>String(x.id)===id);if(!q)return;
+ const prompt=window.prompt('Enunciado:',q.prompt);if(prompt===null)return;
+ const opts=window.prompt('Alternativas separadas por |:',q.options.join(' | '));if(opts===null)return;
+ const answer=window.prompt('Número de respuesta correcta:',String(q.correct_option+1));if(answer===null)return;
+ const explanation=window.prompt('Explicación:',q.explanation||'');if(explanation===null)return;
+ const position=window.prompt('Orden:',String(q.position));if(position===null)return;
+ await api('/api/admin/questions/'+id,{method:'PUT',body:JSON.stringify({prompt,options:opts.split('|').map(x=>x.trim()).filter(Boolean),correct_option:Number(answer)-1,explanation,position,published:q.published})});msg('Pregunta actualizada. Para cambiar su archivo multimedia, crea una nueva versión de la pregunta.');await loadQuizEditor();
+ }
+ }catch(x){msg(x.message,true);}
+});
 $('#studentForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/api/admin/students',{method:'POST',body:JSON.stringify({name:f.get('name'),email:f.get('email'),password:f.get('password'),course_id:f.get('course_id')})});msg('Estudiante creado y curso habilitado. Entrega sus credenciales por un canal privado.');e.target.reset();await refresh();}catch(x){msg(x.message,true);}};
 $('#courseForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/api/admin/courses',{method:'POST',body:JSON.stringify({id:f.get('id'),title:f.get('title'),description:f.get('description'),price_pen:Number(f.get('price_pen')),duration:f.get('duration')})});msg('Curso creado.');e.target.reset();await refresh();}catch(x){msg(x.message,true);}};
 if(token){$('#loginPanel').classList.add('hidden');$('#dashboard').classList.remove('hidden');refresh().catch(e=>{msg(e.message,true);});}
