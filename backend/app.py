@@ -478,6 +478,19 @@ def approve_enrollment(enrollment_id):
     db.session.commit()
     return jsonify(message="Pago validado y acceso habilitado.")
 
+@app.post("/api/admin/enrollments/<int:enrollment_id>/disable")
+@admin_required
+def disable_enrollment(enrollment_id):
+    enrollment = db.session.get(Enrollment, enrollment_id)
+    if not enrollment:
+        return jsonify(error="Matrícula no encontrada."), 404
+    if enrollment.status == "completed":
+        return jsonify(error="El curso ya fue aprobado. No se revoca automáticamente un certificado emitido."), 409
+    enrollment.status = "suspended"
+    db.session.commit()
+    return jsonify(message="Acceso al curso deshabilitado. Se conservaron cuenta y progreso.")
+
+
 @app.post("/api/admin/enrollments/<int:enrollment_id>/authorize-retake")
 @admin_required
 def authorize_retake(enrollment_id):
@@ -500,6 +513,27 @@ def admin_create_course():
     db.session.commit()
     return jsonify(message="Curso creado."), 201
 
+@app.get("/api/admin/students")
+@admin_required
+def admin_list_students():
+    users = User.query.filter_by(role="student").order_by(User.name, User.email).all()
+    output = []
+    for user in users:
+        enrollments = Enrollment.query.filter_by(user_id=user.id).order_by(Enrollment.enrolled_at.desc()).all()
+        courses = []
+        for enrollment in enrollments:
+            course = db.session.get(Course, enrollment.course_id)
+            courses.append({
+                "enrollment_id": enrollment.id,
+                "course_id": enrollment.course_id,
+                "course_title": course.title if course else enrollment.course_id,
+                "status": enrollment.status,
+                "approved_at": enrollment.approved_at.isoformat() if enrollment.approved_at else None
+            })
+        output.append({"id": user.id, "name": user.name, "email": user.email, "created_at": user.created_at.isoformat() if user.created_at else None, "courses": courses})
+    return jsonify(students=output)
+
+
 @app.post("/api/admin/students")
 @admin_required
 def admin_create_student():
@@ -507,18 +541,54 @@ def admin_create_student():
     name = (data.get("name") or "").strip()
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
-    course = db.session.get(Course, data.get("course_id"))
-    if not name or len(name) > 140 or "@" not in email or len(password) < 10 or not course:
-        return jsonify(error="Completa nombre, correo, contraseña de al menos 10 caracteres y curso válido."), 400
+    if not name or len(name) > 140 or "@" not in email or len(password) < 10:
+        return jsonify(error="Completa nombre, correo válido y contraseña de al menos 10 caracteres."), 400
     if User.query.filter(func.lower(User.email) == email).first():
-        return jsonify(error="Ya existe una cuenta con ese correo."), 409
+        return jsonify(error="Ya existe una cuenta con ese correo. Busca al alumno en la gestión de accesos."), 409
     user = User(name=name, email=email, password_hash=generate_password_hash(password), role="student")
     db.session.add(user)
-    db.session.flush()
-    enrollment = Enrollment(user_id=user.id, course_id=course.id, status="approved", approved_at=utcnow(), payment_notes="Alta y habilitación realizadas por administración.")
-    db.session.add(enrollment)
     db.session.commit()
-    return jsonify(message="Estudiante creado y curso habilitado.", student=user_payload(user), enrollment_id=enrollment.id), 201
+    return jsonify(message="Cuenta de alumno creada. Ahora puedes habilitar uno o varios cursos.", student=user_payload(user)), 201
+
+
+@app.post("/api/admin/students/<int:user_id>/courses")
+@admin_required
+def admin_set_student_course_access(user_id):
+    user = db.session.get(User, user_id)
+    data = request.get_json(silent=True) or {}
+    course = db.session.get(Course, data.get("course_id"))
+    action = (data.get("action") or "enable").strip().lower()
+    if not user or user.role != "student":
+        return jsonify(error="Alumno no encontrado."), 404
+    if not course:
+        return jsonify(error="Selecciona un curso válido."), 404
+    if action not in ("enable", "disable"):
+        return jsonify(error="Acción no válida."), 400
+
+    enrollment = enrollment_for(user.id, course.id)
+    if action == "enable":
+        if enrollment:
+            enrollment.status = "approved"
+            enrollment.approved_at = utcnow()
+            enrollment.payment_notes = ((enrollment.payment_notes or "") + "\\nAcceso habilitado por administración.").strip()
+        else:
+            enrollment = Enrollment(
+                user_id=user.id, course_id=course.id, status="approved",
+                approved_at=utcnow(),
+                payment_notes="Acceso habilitado por administración tras validar la compra."
+            )
+            db.session.add(enrollment)
+        db.session.commit()
+        return jsonify(message="Curso habilitado para el alumno.", enrollment_id=enrollment.id, status=enrollment.status)
+
+    if not enrollment:
+        return jsonify(error="Este alumno todavía no tiene una matrícula en ese curso."), 404
+    if enrollment.status == "completed":
+        return jsonify(error="El curso ya figura como aprobado. No se revoca automáticamente un certificado emitido; contacta con soporte si necesitas revisar este caso."), 409
+    enrollment.status = "suspended"
+    db.session.commit()
+    return jsonify(message="Acceso al curso deshabilitado. La cuenta y el progreso se conservaron.", status=enrollment.status)
+
 
 @app.post("/api/admin/lessons")
 @admin_required
