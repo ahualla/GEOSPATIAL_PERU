@@ -196,10 +196,15 @@ def my_enrollments():
         c = db.session.get(Course, e.course_id)
         latest = ExamAttempt.query.filter_by(enrollment_id=e.id).order_by(ExamAttempt.attempted_at.desc()).first()
         cert = Certificate.query.filter_by(enrollment_id=e.id).first()
+        class_avg, class_required, class_done = _class_grade(e)
+        best_final, final_attempts = _best_final(e)
+        weighted_grade = round(0.75 * (class_avg if class_avg is not None else 0) + 0.25 * best_final, 2) if class_avg is not None and best_final is not None else None
         output.append({
             "id": e.id, "course_id": e.course_id, "course_title": c.title if c else e.course_id,
             "status": e.status, "approved_at": e.approved_at.isoformat() if e.approved_at else None,
             "latest_score": float(latest.score) if latest else None, "passed": latest.passed if latest else False,
+            "class_average": class_avg, "class_quizzes_required": class_required, "class_quizzes_completed": class_done,
+            "best_final_score": best_final, "final_attempts_used": final_attempts, "final_grade": weighted_grade,
             "retake_authorized": e.status == "retake_authorized",
             "certificate_available": bool(cert and as_utc(cert.eligible_at) <= utcnow()),
             "certificate_eligible_at": cert.eligible_at.isoformat() if cert else None
