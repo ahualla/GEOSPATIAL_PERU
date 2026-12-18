@@ -223,7 +223,8 @@ def lessons(enrollment_id):
             bucket, key = url[5:].split("/", 1)
             client = boto3.client("s3", endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"), region_name=os.getenv("AWS_REGION", "us-east-1"), aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"), aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
             url = client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=600)
-        output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "youtube_url": lesson.youtube_url or "", "drive_url": lesson.drive_url or "", "position": lesson.position})
+        has_quiz = ExamQuestion.query.filter_by(course_id=enrollment.course_id, lesson_id=lesson.id, exam_type="class", published=True).count() > 0
+        output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "youtube_url": lesson.youtube_url or "", "drive_url": lesson.drive_url or "", "position": lesson.position, "has_quiz": has_quiz})
     return jsonify(lessons=output)
 
 def _student_question_payload(q):
@@ -232,7 +233,16 @@ def _student_question_payload(q):
         bucket,key=media[5:].split("/",1)
         client=boto3.client("s3",endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"),region_name=os.getenv("AWS_REGION","us-east-1"),aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
         media=client.generate_presigned_url("get_object",Params={"Bucket":bucket,"Key":key},ExpiresIn=600)
-    return {"id":q.id,"prompt":q.prompt,"options":q.options_json,"media_url":media,"media_type":q.media_type or "","options_media":q.options_media_json or []}
+    option_media=[]
+    for item in (q.options_media_json or []):
+        item=dict(item) if isinstance(item,dict) else {"url":str(item),"type":""}
+        url=item.get("url","")
+        if url.startswith("s3://"):
+            b,k=url[5:].split("/",1)
+            client=boto3.client("s3",endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"),region_name=os.getenv("AWS_REGION","us-east-1"),aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
+            url=client.generate_presigned_url("get_object",Params={"Bucket":b,"Key":k},ExpiresIn=600)
+        option_media.append({"url":url,"type":item.get("type","")})
+    return {"id":q.id,"prompt":q.prompt,"options":q.options_json,"media_url":media,"media_type":q.media_type or "","options_media":option_media}
 
 def _class_grade(enrollment):
     lessons=Lesson.query.filter_by(course_id=enrollment.course_id,published=True).all()
@@ -660,7 +670,14 @@ def admin_create_question():
     if request.files.get("media") and request.files["media"].filename:
         try: media,media_type=_save_eval_media(data["course_id"],request.files["media"])
         except Exception as exc: return jsonify(error=str(exc)),400
-    q=ExamQuestion(course_id=data["course_id"],lesson_id=lesson_id,exam_type=typ,prompt=data["prompt"],options_json=data["options"],correct_option=answer,explanation=data.get("explanation",""),media_url=media,media_type=media_type,options_media_json=data.get("options_media") or [],position=position,published=str(data.get("published","true")).lower() not in ("false","0","off"))
+    option_media=[]
+    for option_file in request.files.getlist("option_media"):
+        if option_file and option_file.filename:
+            try:
+                option_url,option_type=_save_eval_media(data["course_id"],option_file)
+                option_media.append({"url":option_url,"type":option_type})
+            except Exception as exc: return jsonify(error=str(exc)),400
+    q=ExamQuestion(course_id=data["course_id"],lesson_id=lesson_id,exam_type=typ,prompt=data["prompt"],options_json=data["options"],correct_option=answer,explanation=data.get("explanation",""),media_url=media,media_type=media_type,options_media_json=option_media or data.get("options_media") or [],position=position,published=str(data.get("published","true")).lower() not in ("false","0","off"))
     db.session.add(q); db.session.commit(); return jsonify(question_id=q.id),201
 
 @app.put("/api/admin/questions/<int:qid>")
