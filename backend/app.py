@@ -459,7 +459,13 @@ def admin_stats():
 @admin_required
 def admin_enrollments():
     rows = Enrollment.query.order_by(Enrollment.enrolled_at.desc()).all()
-    return jsonify(enrollments=[{"id": e.id, "student": db.session.get(User, e.user_id).email, "student_name": db.session.get(User, e.user_id).name, "course_id": e.course_id, "course_title": db.session.get(Course, e.course_id).title if db.session.get(Course, e.course_id) else e.course_id, "status": e.status, "payment_reference": e.payment_reference, "payment_notes": e.payment_notes, "enrolled_at": e.enrolled_at.isoformat() if e.enrolled_at else None} for e in rows])
+    output=[]
+    for e in rows:
+        student=db.session.get(User,e.user_id); course=db.session.get(Course,e.course_id)
+        class_avg,required,completed=_class_grade(e); best_final,used=_best_final(e)
+        final_grade=round(.75*(class_avg if class_avg is not None else 0)+.25*best_final,2) if class_avg is not None and best_final is not None else None
+        output.append({"id":e.id,"student":student.email if student else "","student_name":student.name if student else "","course_id":e.course_id,"course_title":course.title if course else e.course_id,"status":e.status,"payment_reference":e.payment_reference,"payment_notes":e.payment_notes,"enrolled_at":e.enrolled_at.isoformat() if e.enrolled_at else None,"class_average":class_avg,"class_quizzes_required":required,"class_quizzes_completed":completed,"best_final_score":best_final,"final_attempts_used":used,"final_grade":final_grade})
+    return jsonify(enrollments=output)
 
 @app.post("/api/admin/enrollments/<int:enrollment_id>/approve")
 @admin_required
