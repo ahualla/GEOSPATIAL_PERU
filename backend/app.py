@@ -326,7 +326,7 @@ def exam(enrollment_id):
     avg,total,done=_class_grade(enrollment)
     if done<total: return jsonify(error="Debes enviar todos los cuestionarios de clase antes del examen. No necesitas aprobarlos.",required_class_quizzes=total,completed_class_quizzes=done),409
     qs=ExamQuestion.query.filter_by(course_id=enrollment.course_id,exam_type="final",published=True).filter(ExamQuestion.lesson_id.is_(None)).order_by(ExamQuestion.position,ExamQuestion.id).all()
-    best,used=_best_final(enrollment); limit=3 if enrollment.status=="retake_authorized" else 2
+    best,used=_best_final(enrollment); limit=3 if enrollment.status=="retake_authorized" and used>=2 else 2
     return jsonify(questions=[_student_question_payload(q) for q in qs],attempts_used=used,attempts_remaining=max(0,limit-used),best_final_score=best,class_average=avg,class_weight=75,final_weight=25)
 
 @app.post("/api/enrollments/<int:enrollment_id>/exam/submit")
