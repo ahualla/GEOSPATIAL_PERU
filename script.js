@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const WA = '51942827023';
+  const WA = '51942827023'; // Canal oficial de consultas e inscripciones
   // Edita aquí tus cursos: dur = corto | medio | largo ; precio 0 = gratis
   const COURSES = [
     {id:'introduccion-qgis',t:'Introducción a QGIS', d:'Primeros pasos en SIG: capas, proyecciones y mapas.', dur:'corto', w:'1 semana', precio:0, tools:'QGIS'},
@@ -35,7 +35,7 @@
       (st.dur==='todos'||c.dur===st.dur) &&
       (st.pri==='todos'||(st.pri==='gratis')===(c.precio===0)) &&
       norm(c.t+' '+c.d+' '+c.tools).includes(q));
-    $('#count').textContent = `${list.length} curso${list.length===1?'':'s'} encontrado${list.length===1?'':'s'}`;
+    $('#count').textContent = `${list.length} de ${COURSES.length} cursos disponibles`;
     $('#grid').innerHTML = list.map((c,i) => {
       const free = c.precio===0;
       return `<article class="card ${free?'free':''}" style="animation-delay:${i*40}ms">
@@ -43,12 +43,14 @@
         <h3>${c.t}</h3><p>${c.d}</p>
         <div class="meta">⏱ ${c.w} · 💻 Virtual · 🛠 ${c.tools}</div>
         <div class="price ${free?'free':''}">${free?'Gratis':'S/ '+c.precio}</div>
-        <a class="btn" href="${wa('Hola, deseo información e inscripción al curso: '+c.t+'. ¿Podrían indicarme los pasos y requisitos?')}" target="_blank" rel="noopener">${free?'Consultar acceso':'Inscribirme por WhatsApp'}</a>
+        <a class="btn" href="${wa('Hola, deseo información e inscripción al curso: '+c.t+'. ¿Podrían indicarme los pasos y requisitos?')}" target="_blank" rel="noopener">${free?'Consultar por WhatsApp':'Solicitar inscripción'}</a>
       </article>`;
     }).join('') || '<p class="muted">No hay cursos con esos filtros.</p>';
   }
 
   $('#q').addEventListener('input', e => { st.q = e.target.value; render(); });
+  $('#q').setAttribute('autocomplete','off');
+  $('#q').setAttribute('aria-controls','grid');
   document.querySelector('[data-quick]').addEventListener('click', () => { st.pri='gratis'; sync(); render(); });
   document.querySelectorAll('[data-wa]').forEach(a => { a.href = wa(a.dataset.wa); a.target='_blank'; a.rel='noopener'; });
   $('#y').textContent = new Date().getFullYear();
