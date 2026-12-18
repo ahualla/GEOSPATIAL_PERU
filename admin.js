@@ -49,7 +49,7 @@ async function loadQuizEditor(){
  $('#questionList').innerHTML=questions.questions.map(q=>'<article class="item"><b>#'+q.id+' · '+(q.exam_type==='class'?'Cuestionario de clase':'Examen final')+'</b><p>'+esc(q.prompt)+'</p><p class="small">'+q.options.length+' alternativas · Correcta: '+(q.correct_option+1)+' · '+(q.published?'Publicado':'Borrador')+' · '+(q.media_url?'Recurso adjunto':'Sin recurso')+'</p><div class="actions"><button class="btn secondary" type="button" data-edit-question="'+q.id+'">Editar</button><button class="btn secondary" type="button" data-delete-question="'+q.id+'">Eliminar</button></div></article>').join('')||'<p>No hay preguntas creadas para este curso.</p>';
 }
 $('#quizCourse').addEventListener('change',loadQuizEditor);
-$('#quizType').addEventListener('change',()=>{$('#quizLessonWrap').classList.toggle('hidden',$('#quizType').value==='final');});
+$('#quizType').addEventListener('change',()=>{const isClass=$('#quizType').value==='class';$('#quizLessonWrap').classList.toggle('hidden',!isClass);$('#quizLesson').required=isClass;});
 $('#loadQuestions').onclick=loadQuizEditor;
 $('#quizQuestionForm').onsubmit=async e=>{
  e.preventDefault();const form=e.currentTarget,fd=new FormData(form);
