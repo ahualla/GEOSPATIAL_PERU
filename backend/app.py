@@ -113,6 +113,7 @@ class ExamQuestion(db.Model):
     course_id = db.Column(db.String(80), db.ForeignKey("course.id"), nullable=False)
     lesson_id = db.Column(db.Integer, db.ForeignKey("lesson.id"), nullable=True, index=True)
     exam_type = db.Column(db.String(16), default="final", nullable=False, index=True)
+    question_type = db.Column(db.String(40), default="multiple_choice")
     prompt = db.Column(db.Text, nullable=False)
     options_json = db.Column(db.JSON, nullable=False)
     correct_option = db.Column(db.Integer, nullable=False)
@@ -277,7 +278,7 @@ def _student_question_payload(q):
             client=boto3.client("s3",endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"),region_name=os.getenv("AWS_REGION","us-east-1"),aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
             url=client.generate_presigned_url("get_object",Params={"Bucket":b,"Key":k},ExpiresIn=600)
         option_media.append({"url":url,"type":item.get("type","")})
-    return {"id":q.id,"prompt":q.prompt,"options":q.options_json,"media_url":media,"media_type":q.media_type or "","options_media":option_media}
+    return {"id":q.id,"question_type":q.question_type or "multiple_choice","prompt":q.prompt,"options":q.options_json,"media_url":media,"media_type":q.media_type or "","options_media":option_media}
 
 def _class_grade(enrollment):
     lessons=Lesson.query.filter_by(course_id=enrollment.course_id,published=True).all()
@@ -700,7 +701,7 @@ def admin_list_questions():
     cid=request.args.get("course_id","").strip(); query=ExamQuestion.query
     if cid: query=query.filter_by(course_id=cid)
     rows=query.order_by(ExamQuestion.exam_type,ExamQuestion.lesson_id,ExamQuestion.position,ExamQuestion.id).all()
-    return jsonify(questions=[{"id":q.id,"course_id":q.course_id,"lesson_id":q.lesson_id,"exam_type":q.exam_type or "final","prompt":q.prompt,"options":q.options_json,"correct_option":q.correct_option,"explanation":q.explanation or "","media_url":q.media_url or "","media_type":q.media_type or "","options_media":q.options_media_json or [],"position":q.position or 1,"published":q.published is not False} for q in rows])
+    return jsonify(questions=[{"id":q.id,"course_id":q.course_id,"lesson_id":q.lesson_id,"exam_type":q.exam_type or "final","question_type":q.question_type or "multiple_choice","prompt":q.prompt,"options":q.options_json,"correct_option":q.correct_option,"explanation":q.explanation or "","media_url":q.media_url or "","media_type":q.media_type or "","options_media":q.options_media_json or [],"position":q.position or 1,"published":q.published is not False} for q in rows])
 
 @app.post("/api/admin/questions")
 @admin_required
@@ -723,7 +724,7 @@ def admin_create_question():
                 option_url,option_type=_save_eval_media(data["course_id"],option_file)
                 option_media.append({"url":option_url,"type":option_type})
             except Exception as exc: return jsonify(error=str(exc)),400
-    q=ExamQuestion(course_id=data["course_id"],lesson_id=lesson_id,exam_type=typ,prompt=data["prompt"],options_json=data["options"],correct_option=answer,explanation=data.get("explanation",""),media_url=media,media_type=media_type,options_media_json=option_media or data.get("options_media") or [],position=position,published=str(data.get("published","true")).lower() not in ("false","0","off"))
+    q=ExamQuestion(course_id=data["course_id"],lesson_id=lesson_id,exam_type=typ,question_type=data.get("question_type","multiple_choice"),prompt=data["prompt"],options_json=data["options"],correct_option=answer,explanation=data.get("explanation",""),media_url=media,media_type=media_type,options_media_json=option_media or data.get("options_media") or [],position=position,published=str(data.get("published","true")).lower() not in ("false","0","off"))
     db.session.add(q); db.session.commit(); return jsonify(question_id=q.id),201
 
 @app.put("/api/admin/questions/<int:qid>")
@@ -733,6 +734,7 @@ def admin_update_question(qid):
     if not q: return jsonify(error="Pregunta no encontrada."),404
     data=_question_data() or {}
     if "prompt" in data: q.prompt=data["prompt"]
+    if "question_type" in data: q.question_type=data["question_type"]
     if "options" in data: q.options_json=data["options"]
     if "correct_option" in data: q.correct_option=int(data["correct_option"])
     if q.correct_option<0 or q.correct_option>=len(q.options_json): return jsonify(error="Respuesta correcta no válida."),400
