@@ -745,6 +745,14 @@ def admin_update_question(qid):
     if request.files.get("media") and request.files["media"].filename:
         try: q.media_url,q.media_type=_save_eval_media(q.course_id,request.files["media"])
         except Exception as exc: return jsonify(error=str(exc)),400
+    option_media=[]
+    for option_file in request.files.getlist("option_media"):
+        if option_file and option_file.filename:
+            try:
+                option_url,option_type=_save_eval_media(q.course_id,option_file)
+                option_media.append({"url":option_url,"type":option_type})
+            except Exception as exc: return jsonify(error=str(exc)),400
+    if option_media: q.options_media_json=option_media
     db.session.commit(); return jsonify(message="Pregunta actualizada.")
 
 @app.delete("/api/admin/questions/<int:qid>")
