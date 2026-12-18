@@ -568,6 +568,8 @@ def admin_set_student_course_access(user_id):
     enrollment = enrollment_for(user.id, course.id)
     if action == "enable":
         if enrollment:
+            if enrollment.status == "completed":
+                return jsonify(error="Este alumno ya aprobó el curso. No se reinicia el acceso ni se modifica su certificado."), 409
             enrollment.status = "approved"
             enrollment.approved_at = utcnow()
             enrollment.payment_notes = ((enrollment.payment_notes or "") + "\\nAcceso habilitado por administración.").strip()
