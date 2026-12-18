@@ -81,14 +81,23 @@ class Lesson(db.Model):
 class ExamQuestion(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     course_id = db.Column(db.String(80), db.ForeignKey("course.id"), nullable=False)
+    lesson_id = db.Column(db.Integer, db.ForeignKey("lesson.id"), nullable=True, index=True)
+    exam_type = db.Column(db.String(16), default="final", nullable=False, index=True)
     prompt = db.Column(db.Text, nullable=False)
     options_json = db.Column(db.JSON, nullable=False)
     correct_option = db.Column(db.Integer, nullable=False)
     explanation = db.Column(db.Text, default="")
+    media_url = db.Column(db.Text, default="")
+    media_type = db.Column(db.String(40), default="")
+    options_media_json = db.Column(db.JSON, default=list)
+    position = db.Column(db.Integer, default=1)
+    published = db.Column(db.Boolean, default=True)
 
 class ExamAttempt(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     enrollment_id = db.Column(db.Integer, db.ForeignKey("enrollment.id"), nullable=False)
+    lesson_id = db.Column(db.Integer, db.ForeignKey("lesson.id"), nullable=True, index=True)
+    attempt_type = db.Column(db.String(16), default="final", nullable=False, index=True)
     score = db.Column(db.Numeric(5, 2), nullable=False)
     passed = db.Column(db.Boolean, nullable=False)
     answers_json = db.Column(db.JSON, nullable=False)
@@ -217,44 +226,87 @@ def lessons(enrollment_id):
         output.append({"id": lesson.id, "title": lesson.title, "description": lesson.description, "content_url": url, "youtube_url": lesson.youtube_url or "", "drive_url": lesson.drive_url or "", "position": lesson.position})
     return jsonify(lessons=output)
 
+def _student_question_payload(q):
+    media=q.media_url or ""
+    if media.startswith("s3://"):
+        bucket,key=media[5:].split("/",1)
+        client=boto3.client("s3",endpoint_url=os.getenv("AWS_ENDPOINT_URL_S3"),region_name=os.getenv("AWS_REGION","us-east-1"),aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
+        media=client.generate_presigned_url("get_object",Params={"Bucket":bucket,"Key":key},ExpiresIn=600)
+    return {"id":q.id,"prompt":q.prompt,"options":q.options_json,"media_url":media,"media_type":q.media_type or "","options_media":q.options_media_json or []}
+
+def _class_grade(enrollment):
+    lessons=Lesson.query.filter_by(course_id=enrollment.course_id,published=True).all()
+    ids=[x.id for x in lessons if ExamQuestion.query.filter_by(course_id=enrollment.course_id,lesson_id=x.id,exam_type="class",published=True).count()]
+    attempts=ExamAttempt.query.filter_by(enrollment_id=enrollment.id,attempt_type="class").all()
+    scores={a.lesson_id:float(a.score) for a in attempts}
+    completed=sum(1 for x in ids if x in scores)
+    if completed<len(ids): return None,len(ids),completed
+    return (round(sum(scores[x] for x in ids)/len(ids),2) if ids else 20.0),len(ids),completed
+
+def _best_final(enrollment):
+    rows=ExamAttempt.query.filter_by(enrollment_id=enrollment.id,attempt_type="final").all()
+    return max((float(x.score) for x in rows),default=None),len(rows)
+
+@app.get("/api/enrollments/<int:enrollment_id>/lessons/<int:lesson_id>/quiz")
+@jwt_required()
+def class_quiz(enrollment_id,lesson_id):
+    user=current_user(); enrollment=db.session.get(Enrollment,enrollment_id); lesson=db.session.get(Lesson,lesson_id)
+    if not enrollment or enrollment.user_id!=user.id or not lesson or lesson.course_id!=enrollment.course_id: return jsonify(error="Matrícula o clase no encontrada."),404
+    if enrollment.status not in ("approved","retake_authorized","failed"): return jsonify(error="Acceso al aula pendiente de validación."),403
+    qs=ExamQuestion.query.filter_by(course_id=enrollment.course_id,lesson_id=lesson_id,exam_type="class",published=True).order_by(ExamQuestion.position,ExamQuestion.id).all()
+    attempt=ExamAttempt.query.filter_by(enrollment_id=enrollment.id,lesson_id=lesson_id,attempt_type="class").first()
+    return jsonify(attempted=bool(attempt),score=float(attempt.score) if attempt else None,questions=[_student_question_payload(q) for q in qs])
+
+@app.post("/api/enrollments/<int:enrollment_id>/lessons/<int:lesson_id>/quiz/submit")
+@jwt_required()
+def submit_class_quiz(enrollment_id,lesson_id):
+    user=current_user(); enrollment=db.session.get(Enrollment, enrollment_id); lesson=db.session.get(Lesson,lesson_id)
+    if not enrollment or enrollment.user_id!=user.id or not lesson or lesson.course_id!=enrollment.course_id: return jsonify(error="Matrícula o clase no encontrada."),404
+    if enrollment.status not in ("approved","retake_authorized","failed"): return jsonify(error="Acceso al aula pendiente de validación."),403
+    if ExamAttempt.query.filter_by(enrollment_id=enrollment.id,lesson_id=lesson_id,attempt_type="class").first(): return jsonify(error="Este cuestionario ya fue enviado. Puedes continuar.",attempted=True),409
+    qs=ExamQuestion.query.filter_by(course_id=enrollment.course_id,lesson_id=lesson_id,exam_type="class",published=True).all()
+    if not qs: return jsonify(error="Esta clase no tiene cuestionario publicado."),409
+    answers=(request.get_json(silent=True) or {}).get("answers") or {}
+    score=round(sum(1 for q in qs if str(answers.get(str(q.id)))==str(q.correct_option))/len(qs)*20,2)
+    db.session.add(ExamAttempt(enrollment_id=enrollment.id,lesson_id=lesson_id,attempt_type="class",score=score,passed=score>=13,answers_json=answers)); db.session.commit()
+    avg,total,done=_class_grade(enrollment)
+    return jsonify(score=score,passed=score>=13,class_average=avg,required_class_quizzes=total,completed_class_quizzes=done,message=("Cuestionario registrado. Puedes continuar." if score>=13 else "Desaprobaste este cuestionario, pero puedes continuar con la siguiente clase."))
+
 @app.get("/api/enrollments/<int:enrollment_id>/exam")
 @jwt_required()
 def exam(enrollment_id):
-    user = current_user()
-    enrollment = db.session.get(Enrollment, enrollment_id)
-    if not enrollment or enrollment.user_id != user.id:
-        return jsonify(error="Matrícula no encontrada."), 404
-    if enrollment.status not in ("approved", "retake_authorized"):
-        return jsonify(error="No tienes autorización para rendir esta evaluación."), 403
-    questions = ExamQuestion.query.filter_by(course_id=enrollment.course_id).all()
-    return jsonify(questions=[{"id": q.id, "prompt": q.prompt, "options": q.options_json} for q in questions])
+    user=current_user(); enrollment=db.session.get(Enrollment,enrollment_id)
+    if not enrollment or enrollment.user_id!=user.id: return jsonify(error="Matrícula no encontrada."),404
+    if enrollment.status not in ("approved","retake_authorized","failed"): return jsonify(error="No tienes autorización para rendir el examen."),403
+    avg,total,done=_class_grade(enrollment)
+    if done<total: return jsonify(error="Debes enviar todos los cuestionarios de clase antes del examen. No necesitas aprobarlos.",required_class_quizzes=total,completed_class_quizzes=done),409
+    qs=ExamQuestion.query.filter_by(course_id=enrollment.course_id,exam_type="final",published=True).filter(ExamQuestion.lesson_id.is_(None)).order_by(ExamQuestion.position,ExamQuestion.id).all()
+    best,used=_best_final(enrollment); limit=3 if enrollment.status=="retake_authorized" else 2
+    return jsonify(questions=[_student_question_payload(q) for q in qs],attempts_used=used,attempts_remaining=max(0,limit-used),best_final_score=best,class_average=avg,class_weight=75,final_weight=25)
 
 @app.post("/api/enrollments/<int:enrollment_id>/exam/submit")
 @jwt_required()
 def submit_exam(enrollment_id):
-    user = current_user()
-    enrollment = db.session.get(Enrollment, enrollment_id)
-    if not enrollment or enrollment.user_id != user.id:
-        return jsonify(error="Matrícula no encontrada."), 404
-    if enrollment.status not in ("approved", "retake_authorized"):
-        return jsonify(error="No tienes autorización para rendir esta evaluación."), 403
-    questions = ExamQuestion.query.filter_by(course_id=enrollment.course_id).all()
-    if not questions:
-        return jsonify(error="Este curso todavía no tiene preguntas publicadas."), 409
-    data = request.get_json(silent=True) or {}
-    answers = data.get("answers") or {}
-    correct = sum(1 for q in questions if str(answers.get(str(q.id))) == str(q.correct_option))
-    score = round((correct / len(questions)) * 20, 2)
-    passed = score >= 13
-    attempt = ExamAttempt(enrollment_id=enrollment.id, score=score, passed=passed, answers_json=answers)
-    db.session.add(attempt)
+    user=current_user(); enrollment=db.session.get(Enrollment,enrollment_id)
+    if not enrollment or enrollment.user_id!=user.id: return jsonify(error="Matrícula no encontrada."),404
+    if enrollment.status not in ("approved","retake_authorized","failed"): return jsonify(error="No tienes autorización para rendir el examen."),403
+    avg,total,done=_class_grade(enrollment)
+    if done<total: return jsonify(error="Completa los cuestionarios de clase. Desaprobarlos no bloquea tu avance."),409
+    best_old,used=_best_final(enrollment); limit=3 if enrollment.status=="retake_authorized" else 2
+    if used>=limit: return jsonify(error="Agotaste tus intentos autorizados. Contacta con soporte.",best_final_score=best_old),403
+    qs=ExamQuestion.query.filter_by(course_id=enrollment.course_id,exam_type="final",published=True).filter(ExamQuestion.lesson_id.is_(None)).all()
+    if not qs: return jsonify(error="Este curso todavía no tiene preguntas para el examen final."),409
+    answers=(request.get_json(silent=True) or {}).get("answers") or {}
+    score=round(sum(1 for q in qs if str(answers.get(str(q.id)))==str(q.correct_option))/len(qs)*20,2)
+    db.session.add(ExamAttempt(enrollment_id=enrollment.id,attempt_type="final",score=score,passed=score>=13,answers_json=answers))
+    best=max(score,best_old if best_old is not None else score); final_grade=round(.75*(avg if avg is not None else 20)+.25*best,2)
+    passed=best>=13 and final_grade>=13
     if passed:
-        enrollment.status = "completed"
-        db.session.add(Certificate(enrollment_id=enrollment.id, eligible_at=utcnow() + timedelta(days=5)))
-    else:
-        enrollment.status = "failed"
+        enrollment.status="completed"
+        if not Certificate.query.filter_by(enrollment_id=enrollment.id).first(): db.session.add(Certificate(enrollment_id=enrollment.id,eligible_at=utcnow()+timedelta(days=5)))
+    elif used+1>=limit: enrollment.status="failed"
     db.session.commit()
-    return jsonify(score=score, passed=passed, minimum_score=13, message=("¡Aprobaste! Tu certificado estará disponible después de 5 días calendario." if passed else "No alcanzaste 13/20. Solicita autorización para volver a rendir."))
+    return jsonify(score=score,best_final_score=best,class_average=avg,final_grade=final_grade,passed=passed,attempt_number=used+1,attempts_remaining=max(0,limit-used-1),minimum_score=13,message=("¡Curso aprobado! Nota final "+str(final_grade)+"/20. Certificado disponible en cinco días." if passed else ("Te queda un intento; se conservará la mejor nota." if used==0 else "Agotaste tus intentos. Solicita autorización a soporte.")))
 
 @app.get("/api/certificates/<int:enrollment_id>")
 @jwt_required()
@@ -563,19 +615,81 @@ def admin_replace_lesson_material(lesson_id):
             app.logger.exception("El nuevo PDF quedó guardado, pero no se pudo limpiar el archivo anterior")
     return jsonify(message="Material PDF reemplazado correctamente.")
 
+def _question_data():
+    if request.form:
+        import json
+        data=request.form.to_dict()
+        try: data["options"]=json.loads(data.get("options","[]")); data["options_media"]=json.loads(data.get("options_media","[]"))
+        except Exception: return None
+        return data
+    return request.get_json(silent=True) or {}
+
+def _save_eval_media(course_id,file):
+    import os
+    ext=os.path.splitext(file.filename.lower())[1]
+    types={".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp",".mp4":"video/mp4",".pdf":"application/pdf",".txt":"text/plain",".py":"text/x-python",".r":"text/plain",".csv":"text/csv"}
+    if ext not in types: raise ValueError("Formato permitido: imagen, MP4, PDF, TXT, PY, R o CSV.")
+    file.stream.seek(0,2); size=file.stream.tell(); file.stream.seek(0)
+    if size>(100*1024*1024 if ext==".mp4" else 25*1024*1024): raise ValueError("Archivo supera el límite permitido.")
+    endpoint=os.getenv("AWS_ENDPOINT_URL_S3","").strip(); bucket=os.getenv("S3_BUCKET","geospatial-peru-materiales").strip()
+    if not endpoint or not os.getenv("AWS_ACCESS_KEY_ID") or not os.getenv("AWS_SECRET_ACCESS_KEY"): raise RuntimeError("Configura almacenamiento S3 en Render.")
+    key="evaluaciones/"+course_id+"/"+uuid.uuid4().hex+ext
+    client=boto3.client("s3",endpoint_url=endpoint,region_name=os.getenv("AWS_REGION","us-east-1"),aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"))
+    client.put_object(Bucket=bucket,Key=key,Body=file.stream,ContentType=types[ext])
+    return "s3://"+bucket+"/"+key,types[ext]
+
+@app.get("/api/admin/questions")
+@admin_required
+def admin_list_questions():
+    cid=request.args.get("course_id","").strip(); query=ExamQuestion.query
+    if cid: query=query.filter_by(course_id=cid)
+    rows=query.order_by(ExamQuestion.exam_type,ExamQuestion.lesson_id,ExamQuestion.position,ExamQuestion.id).all()
+    return jsonify(questions=[{"id":q.id,"course_id":q.course_id,"lesson_id":q.lesson_id,"exam_type":q.exam_type or "final","prompt":q.prompt,"options":q.options_json,"correct_option":q.correct_option,"explanation":q.explanation or "","media_url":q.media_url or "","media_type":q.media_type or "","options_media":q.options_media_json or [],"position":q.position or 1,"published":q.published is not False} for q in rows])
+
 @app.post("/api/admin/questions")
 @admin_required
 def admin_create_question():
-    data = request.get_json(silent=True) or {}
-    if not db.session.get(Course, data.get("course_id")) or not data.get("prompt") or not isinstance(data.get("options"), list) or len(data["options"]) < 2:
-        return jsonify(error="Curso, pregunta y al menos dos opciones son obligatorios."), 400
-    answer = int(data.get("correct_option", -1))
-    if answer < 0 or answer >= len(data["options"]):
-        return jsonify(error="La respuesta correcta no coincide con las opciones."), 400
-    q = ExamQuestion(course_id=data["course_id"], prompt=data["prompt"], options_json=data["options"], correct_option=answer, explanation=data.get("explanation", ""))
-    db.session.add(q)
-    db.session.commit()
-    return jsonify(question_id=q.id), 201
+    data=_question_data()
+    if not data or not db.session.get(Course,data.get("course_id")) or not (data.get("prompt") or "").strip() or not isinstance(data.get("options"),list) or len(data["options"])<2: return jsonify(error="Curso, pregunta y dos alternativas son obligatorios."),400
+    try: answer=int(data.get("correct_option",-1)); lesson_id=int(data["lesson_id"]) if data.get("lesson_id") else None; position=max(1,int(data.get("position",1)))
+    except (TypeError,ValueError): return jsonify(error="Respuesta, clase u orden no válido."),400
+    typ=data.get("exam_type","final")
+    if typ not in ("class","final") or (typ=="class" and not lesson_id) or (typ=="final" and lesson_id): return jsonify(error="El cuestionario de clase requiere sesión; el examen final no."),400
+    if answer<0 or answer>=len(data["options"]): return jsonify(error="Respuesta correcta no válida."),400
+    media=(data.get("media_url") or "").strip(); media_type=(data.get("media_type") or "").strip()
+    if request.files.get("media") and request.files["media"].filename:
+        try: media,media_type=_save_eval_media(data["course_id"],request.files["media"])
+        except Exception as exc: return jsonify(error=str(exc)),400
+    q=ExamQuestion(course_id=data["course_id"],lesson_id=lesson_id,exam_type=typ,prompt=data["prompt"],options_json=data["options"],correct_option=answer,explanation=data.get("explanation",""),media_url=media,media_type=media_type,options_media_json=data.get("options_media") or [],position=position,published=str(data.get("published","true")).lower() not in ("false","0","off"))
+    db.session.add(q); db.session.commit(); return jsonify(question_id=q.id),201
+
+@app.put("/api/admin/questions/<int:qid>")
+@admin_required
+def admin_update_question(qid):
+    q=db.session.get(ExamQuestion,qid)
+    if not q: return jsonify(error="Pregunta no encontrada."),404
+    data=_question_data() or {}
+    if "prompt" in data: q.prompt=data["prompt"]
+    if "options" in data: q.options_json=data["options"]
+    if "correct_option" in data: q.correct_option=int(data["correct_option"])
+    if q.correct_option<0 or q.correct_option>=len(q.options_json): return jsonify(error="Respuesta correcta no válida."),400
+    if "explanation" in data: q.explanation=data["explanation"]
+    if "position" in data: q.position=max(1,int(data["position"]))
+    if "published" in data: q.published=str(data["published"]).lower() not in ("false","0","off")
+    if "options_media" in data: q.options_media_json=data["options_media"] or []
+    if "media_url" in data: q.media_url=data["media_url"]
+    if "media_type" in data: q.media_type=data["media_type"]
+    if request.files.get("media") and request.files["media"].filename:
+        try: q.media_url,q.media_type=_save_eval_media(q.course_id,request.files["media"])
+        except Exception as exc: return jsonify(error=str(exc)),400
+    db.session.commit(); return jsonify(message="Pregunta actualizada.")
+
+@app.delete("/api/admin/questions/<int:qid>")
+@admin_required
+def admin_delete_question(qid):
+    q=db.session.get(ExamQuestion,qid)
+    if not q: return jsonify(error="Pregunta no encontrada."),404
+    db.session.delete(q); db.session.commit(); return jsonify(message="Pregunta eliminada.")
 
 def seed_courses():
     courses = [
@@ -599,6 +713,12 @@ def seed_courses():
 
 with app.app_context():
     db.create_all()
+    schema_additions={"exam_question":{"lesson_id":"INTEGER","exam_type":"VARCHAR(16) NOT NULL DEFAULT 'final'","media_url":"TEXT DEFAULT ''","media_type":"VARCHAR(40) DEFAULT ''","options_media_json":"JSON","position":"INTEGER DEFAULT 1","published":"BOOLEAN DEFAULT TRUE"},"exam_attempt":{"lesson_id":"INTEGER","attempt_type":"VARCHAR(16) NOT NULL DEFAULT 'final'"}}
+    with db.engine.begin() as connection:
+        for table,columns in schema_additions.items():
+            existing={x["name"] for x in inspect(db.engine).get_columns(table)}
+            for name,sqltype in columns.items():
+                if name not in existing: connection.execute(text("ALTER TABLE "+table+" ADD COLUMN "+name+" "+sqltype))
     lesson_columns = {column["name"] for column in inspect(db.engine).get_columns("lesson")}
     with db.engine.begin() as connection:
         if "youtube_url" not in lesson_columns:
