@@ -345,7 +345,7 @@ def submit_exam(enrollment_id):
     score=round(sum(1 for q in qs if str(answers.get(str(q.id)))==str(q.correct_option))/len(qs)*20,2)
     db.session.add(ExamAttempt(enrollment_id=enrollment.id,attempt_type="final",score=score,passed=score>=13,answers_json=answers))
     best=max(score,best_old if best_old is not None else score); final_grade=round(.75*(avg if avg is not None else 20)+.25*best,2)
-    passed=best>=13 and final_grade>=13
+    passed=final_grade>=13
     if passed:
         enrollment.status="completed"
         if not Certificate.query.filter_by(enrollment_id=enrollment.id).first(): db.session.add(Certificate(enrollment_id=enrollment.id,eligible_at=utcnow()+timedelta(days=5)))
